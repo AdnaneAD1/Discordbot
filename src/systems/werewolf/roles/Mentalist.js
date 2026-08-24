@@ -7,13 +7,9 @@ class Mentalist extends Role {
     }
 
     async onNight(game, player, unixTimestamp, thread) {
-        // En réalité, le mentaliste reçoit l'info après le vote des loups.
-        if (game.state !== 'NIGHT_RESOLUTION') return;
-
-        if (game.isWolfUnanimous !== undefined) {
-            const status = game.isWolfUnanimous ? '**UNANIME** ✅' : '**DIVISÉ** ❌';
-            return await thread.send(`🧠 Ton analyse mentale révèle que le vote des loups cette nuit était : ${status}`);
-        }
+        // Le Mentaliste reçoit l'information via triggerNightResolutionInteractions()
+        // après que les loups aient voté. Ce onNight() est un point d'entrée pour la nuit normale.
+        // L'info réelle est envoyée dans Game.triggerNightResolutionInteractions().
     }
 }
 

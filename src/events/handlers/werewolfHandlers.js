@@ -213,14 +213,19 @@ async function handleWerewolfInteraction(interaction) {
             }
         } else if (customId === 'lg_wolf_vote') {
             if (game.state !== 'NIGHT') return interaction.reply({ content: '❌ Ce n\'est pas le moment de chasser.', flags: [64] });
+            const wolfVoter = game.players.get(interaction.user.id);
+            // Seuls les loups-garous (team WEREWOLF) peuvent voter — pas le Loup Blanc (solo)
+            if (!wolfVoter || wolfVoter.role.team !== 'WEREWOLF') {
+                return interaction.reply({ content: '❌ Tu ne participes pas au vote de la meute.', flags: [64] });
+            }
             game.nightActions.wolfVotes.set(interaction.user.id, values[0]);
-            await interaction.reply({ content: `🐺 Vote enregistré contre <@${values[0]}>.`, flags: [64] });
+            await interaction.reply({ content: `🐺 Vote enregistré contre **${game.players.get(values[0])?.username}**.`, flags: [64] });
             await game.checkNightEnd();
         } else if (customId === 'lg_seer_action') {
             if (game.state !== 'NIGHT') return interaction.reply({ content: '❌ La boule de cristal est trouble le jour.', flags: [64] });
             const target = game.players.get(values[0]);
             game.nightActions.seerTargetId = values[0];
-            await interaction.reply({ content: `🔮 La boule de cristal révèle que <@${values[0]}> est : **${target.role.name}** !`, flags: [64] });
+            await interaction.reply({ content: `🔮 La boule de cristal révèle que **${target.username}** est : **${target.role.name} ${target.role.emoji}**`, flags: [64] });
             await game.checkNightEnd();
         } else if (customId === 'lg_mayor_vote') {
             const candidateId = values[0];
@@ -314,7 +319,6 @@ async function handleWerewolfInteraction(interaction) {
             const victimId = values[0];
             await interaction.reply({ content: `🔫 Pan ! Tu as abattu <@${values[0]}> dans ton dernier souffle.`, flags: [64] });
             await game.handleHunterAction(victimId);
-            await game.thread.send(`🔫 Un coup de feu retentit... Dans son dernier souffle, le Chasseur a abattu <@${values[0]}> qui était **${game.players.get(values[0]).role.name}**.`);
         } else if (customId === 'lg_mayor_successor') {
             const successorId = values[0];
             game.mayorId = successorId;

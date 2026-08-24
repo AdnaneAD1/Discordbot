@@ -50,6 +50,7 @@ class Game {
         this.pendingHunter = false; // Pause le jeu en attendant le tir du Chasseur
         this.dayPending = false; // File d'attente pour startDay si bloqué par Chasseur
         this.hunterTimer = null; // Timer spécifique pour le Chasseur (indépendant du timer global)
+        this.hasDictatorTakenOver = false; // Le Dictateur a-t-il pris le pouvoir ce jour ?
 
         // DB Ref for persistence
         this.dbRef = db.collection('werewolf_active_games').doc(this.channel.id);
@@ -491,17 +492,19 @@ class Game {
         await this.thread.send(`🌃 **La Nuit tombe sur le village...** (Nuit ${this.turn})\nTout le monde ferme les yeux !`);
 
         // Handle Werewolves
-        const wolves = Array.from(this.players.values()).filter(p => p.isAlive && (p.role.team === 'WEREWOLF' || p.role.id === 'white_werewolf'));
+        // Le Loup Blanc (WHITE_WEREWOLF) est un joueur solo — il N'est PAS dans la meute.
+        // Il agit indépendamment via son onNight() dans son fil privé.
+        const wolves = Array.from(this.players.values()).filter(p => p.isAlive && p.role.team === 'WEREWOLF');
         if (wolves.length > 0) {
             // Create a private thread for wolves
             try {
                 if (!this.wolfThread) {
                     this.wolfThread = await this.channel.threads.create({
-                        name: '🐺 Les Loups',
+                        name: '🐺 Meute des Loups',
                         type: ChannelType.PrivateThread,
                         autoArchiveDuration: 60
                     });
-                    // Add wolves
+                    // Add only WEREWOLF-team players (not White Wolf)
                     for (const w of wolves) {
                         try {
                             await this.wolfThread.members.add(w.id);
@@ -509,40 +512,49 @@ class Game {
                     }
                 }
 
-                await this.wolfThread.send(`🐺 **C'est la nuit !** Choisissez votre victime.`);
+                // Liste des loups actifs dans le fil (pour rappel de contexte)
+                const wolfNames = wolves.map(w => `**${w.username}**`).join(', ');
+                await this.wolfThread.send(`🐺 **La meute se réveille !** (Nuit ${this.turn})\nLoups présents : ${wolfNames}`);
 
-                const aliveVillagers = Array.from(this.players.values()).filter(p => p.isAlive && p.role.team !== 'WEREWOLF');
+                // Les cibles possibles : tous les joueurs vivants SAUF les loups et le Loup Blanc
+                const aliveTargets = Array.from(this.players.values()).filter(p =>
+                    p.isAlive && p.role.team !== 'WEREWOLF' && p.role.id !== 'white_werewolf'
+                );
                 const row = new ActionRowBuilder();
 
-                if (aliveVillagers.length > 0) {
+                if (aliveTargets.length > 0) {
                     const { StringSelectMenuBuilder } = require('discord.js');
                     const select = new StringSelectMenuBuilder()
                         .setCustomId('lg_wolf_vote')
-                        .setPlaceholder('Choisir une victime')
-                        .addOptions(aliveVillagers.map(v => ({
+                        .setPlaceholder('Désigner votre victime...')
+                        .addOptions(aliveTargets.map(v => ({
                             label: v.username,
                             value: v.id
                         })));
                     row.addComponents(select);
-                    await this.wolfThread.send({ content: "Votez pour la personne à éliminer :", components: [row] });
+                    await this.wolfThread.send({ content: "🗳️ **Choisissez votre cible pour cette nuit :**", components: [row] });
+                } else {
+                    await this.wolfThread.send("🐺 Plus aucune cible disponible cette nuit !");
                 }
 
             } catch (e) {
                 console.log("Cannot create private thread, creating public thread for wolves (fallback).");
                 if (!this.wolfThread) {
                     this.wolfThread = await this.channel.threads.create({
-                        name: '🐺 Les Loups (Public Fallback)',
+                        name: '🐺 Les Loups (Fallback)',
                         autoArchiveDuration: 60
                     });
-                    await this.wolfThread.send(`⚠️ Impossible de créer un fil privé. Ce fil est public, attention !`);
+                    await this.wolfThread.send(`⚠️ Impossible de créer un fil privé. Ce fil est visible par tous, faites attention !`);
                 }
             }
         }
 
         // Reset night actions
         this.nightActions.wolfVotes.clear();
+        this.nightActions.wolfTargetId = null;
         this.nightActions.seerTargetId = null;
         this.nightActions.witchActions = { save: null, kill: null, skip: false };
+        this.nightActions.guardTargetId = null;
         this.nightActions.whiteWolfTargetId = null;
         this.nightActions.blackWolfInfectedId = null;
         this.nightActions.pyroGasTargetIds = [];
@@ -563,18 +575,9 @@ class Game {
 
         this.nightMessage = await this.thread.send({ embeds: [nightEmbed] });
 
-        // Sécurité AFK : Si la nuit dure trop longtemps (ex: Pyro AFK), on force la résolution
-        this.startTimer(timerSecs + 10, async () => {
-            if (this.state === 'NIGHT') {
-                console.log(`[Werewolf] Night timeout in ${this.channel.id}. Forcing resolution.`);
-                await this.handleNightResult();
-            }
-        });
-
-        // Call Role.onNight() for everyone (hooks)
+        // Appels des pouvoirs nocturnes (onNight) AVANT de démarrer le timer
         for (const player of this.players.values()) {
             if (player.isAlive && player.role) {
-                // On passe le thread privé s'il existe
                 const thread = this.playerThreads.get(player.id);
 
                 if (player.powerless) {
@@ -587,8 +590,11 @@ class Game {
             }
         }
 
+        // Un seul timer de nuit — se déclenche à la fin du temps imparti
         this.startTimer(timerSecs, async () => {
-            await this.handleNightResult();
+            if (this.state === 'NIGHT') {
+                await this.handleNightResult();
+            }
         });
     }
 
@@ -678,7 +684,8 @@ class Game {
                 }
                 victimId = Object.keys(counts).reduce((a, b) => counts[a] > counts[b] ? a : b);
 
-                const wolvesVoters = Array.from(this.players.values()).filter(p => p.isAlive && (p.role.team === 'WEREWOLF' || p.role.id === 'white_werewolf')).length;
+                // Loup Blanc exclu : il n'est pas dans la meute, son vote ne compte pas
+                const wolvesVoters = Array.from(this.players.values()).filter(p => p.isAlive && p.role.team === 'WEREWOLF').length;
                 isUnanimous = (counts[victimId] === wolvesVoters);
             }
             this.isWolfUnanimous = isUnanimous;
@@ -1421,36 +1428,53 @@ class Game {
             }
         }
 
+        // Stocker AVANT reset pour savoir si c'est un tour dictatorial
+        const wasDictatorRound = this.hasDictatorTakenOver;
+
         let victimId = null;
-        if (this.hasDictatorTakenOver) {
+        if (wasDictatorRound) {
             const dictator = Array.from(this.players.values()).find(p => p.role.id === 'dictator' && p.isAlive);
             victimId = dictator?.voteTarget;
-            this.hasDictatorTakenOver = false; // Reset power for next turn (if he had it)
+            this.hasDictatorTakenOver = false; // Reset pour le prochain tour
         } else if (Object.keys(counts).length > 0) {
             const maxVotes = Math.max(...Object.values(counts));
             const tied = Object.keys(counts).filter(id => counts[id] === maxVotes);
 
             if (tied.length === 1) {
                 victimId = tied[0];
-            } else if (this.mayorId && this.players.get(this.mayorId).isAlive) {
+            } else if (this.mayorId && this.players.get(this.mayorId)?.isAlive) {
                 const mayor = this.players.get(this.mayorId);
                 const mayorTarget = mayor.voteTarget;
                 if (tied.includes(mayorTarget)) {
                     victimId = mayorTarget;
-                    await this.thread.send(`⚖️ Égalité ! Le Maire <@${this.mayorId}> tranche en faveur de l'élimination de <@${victimId}>.`);
+                    await this.thread.send(`⚖️ **Égalité !** Le Maire <@${this.mayorId}> use de son droit de tranchant et désigne <@${victimId}>.`);
+                } else {
+                    await this.thread.send(`⚖️ **Égalité !** Même le Maire ne peut pas trancher. Personne n'est éliminé ce soir.`);
                 }
+            } else {
+                await this.thread.send(`⚖️ **Égalité !** Sans Maire pour trancher, personne n'est éliminé ce soir.`);
             }
         }
 
         this.nightActions.crowTargetId = null; // Reset
 
         if (!victimId) {
-            await this.thread.send("⚖️ Le village n'a pas réussi à se mettre d'accord. Personne n'est éliminé.");
+            await this.thread.send("⚖️ **Aucun verdict.** Le village n'a pas réussi à se mettre d'accord. Personne n'est éliminé.");
         } else {
             const victim = this.players.get(victimId);
-            await this.thread.send(`⚖️ ${victim.role.id === 'dictator' ? "" : (this.hasDictatorTakenOver ? "**Par décret dictatorial** " : "Le village a décidé ")}d'éliminer <@${victim.id}>. Il était **${victim.role.name}**.`);
 
-            await this.applyDeath(victimId, this.hasDictatorTakenOver ? 'DICTATOR_DECREE' : 'VILLAGE_VOTE');
+            // 1. Annonce de la condamnation
+            if (wasDictatorRound) {
+                await this.thread.send(`👑 **Par décret dictatorial**, <@${victim.id}> (**${victim.username}**) est condamné !`);
+            } else {
+                await this.thread.send(`⚖️ **Le village a tranché.** <@${victim.id}> (**${victim.username}**) est éliminé par le vote populaire !`);
+            }
+
+            // 2. Application de la mort (déclenche aussi les effets : Chasseur, Ancien, Héritier...)
+            await this.applyDeath(victimId, wasDictatorRound ? 'DICTATOR_DECREE' : 'VILLAGE_VOTE');
+
+            // 3. Révélation du rôle APRÈS la mort (pour que les effets soient traités en premier)
+            await this.thread.send(`☠️ **${victim.username}** était : **${victim.role.name} ${victim.role.emoji}**`);
         }
 
         if (this.pendingHunter) {
@@ -1473,7 +1497,11 @@ class Game {
         }
 
         this.pendingHunter = false;
+        const hunterVictim = this.players.get(victimId);
         await this.applyDeath(victimId, 'HUNTER_SHOT');
+        if (hunterVictim) {
+            await this.thread.send(`🔫 Un coup de feu retentit... Dans son dernier souffle, le Chasseur a abattu **${hunterVictim.username}** qui était **${hunterVictim.role.name}**.`);
+        }
 
         if (this.pendingHunter) {
             // Cascade
