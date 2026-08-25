@@ -37,6 +37,10 @@ class WerewolfManager {
         return this.games.get(channelId);
     }
 
+    getGameByThreadId(threadId) {
+        return this.games.find(g => g.thread?.id === threadId || g.wolfThread?.id === threadId || g.deadThread?.id === threadId);
+    }
+
     async endGame(channelId) {
         const game = this.games.get(channelId);
         if (game) {
@@ -71,6 +75,7 @@ class WerewolfManager {
                 game.customRoles = data.customRoles || [];
                 game.pendingHunter = data.pendingHunter || false;
                 game.dayPending = data.dayPending || false;
+                game.hasDictatorTakenOver = data.hasDictatorTakenOver || false;
                 game.isWolfUnanimous = data.isWolfUnanimous || false;
                 game.mayorId = data.mayorId || null;
 
@@ -80,9 +85,12 @@ class WerewolfManager {
                 if (data.wolfThreadId) {
                     game.wolfThread = await channel.threads.fetch(data.wolfThreadId).catch(() => null);
                 }
+                if (data.deadThreadId) {
+                    game.deadThread = await channel.threads.fetch(data.deadThreadId).catch(() => null);
+                }
 
                 // Restore players
-                for (const pData of data.players) {
+                for (const pData of (data.players || [])) {
                     const user = await this.client.users.fetch(pData.id).catch(() => ({ id: pData.id, username: pData.username }));
                     const player = new Player(user);
                     

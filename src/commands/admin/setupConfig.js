@@ -140,6 +140,14 @@ module.exports = {
             return interaction.reply({ content: '❌ Aucune option modifiée.', flags: [64] });
         }
 
+        // Invalider le cache pour ce serveur
+        const configCache = require('../../services/configCache');
+        configCache.invalidate(interaction.guild.id, 'channels');
+        configCache.invalidate(interaction.guild.id, 'werewolf');
+        configCache.invalidate(interaction.guild.id, 'tickets');
+        configCache.invalidate(interaction.guild.id, 'roles');
+        configCache.invalidate(interaction.guild.id, 'grades');
+
         const setupEmbed = new EmbedBuilder()
             .setColor('#2ecc71')
             .setTitle('⚙️ CONFIGURATION SERVEUR')

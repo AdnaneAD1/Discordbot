@@ -15,7 +15,21 @@ module.exports = {
         const moderated = await checkMessage(message);
         if (moderated) return;
 
-        // 2. IA Sentinel (Silence analysis)
+        // 2. Loup-Garou : Empêcher les morts de parler dans le fil du village
+        if (message.channel.isThread?.() && message.client.werewolf) {
+            const game = message.client.werewolf.getGameByThreadId(message.channel.id);
+            if (game && game.thread?.id === message.channel.id && game.state !== 'LOBBY' && game.state !== 'END') {
+                const player = game.players.get(message.author.id);
+                if (player && !player.isAlive) {
+                    await message.delete().catch(() => {});
+                    const warn = await message.channel.send(`🔇 <@${message.author.id}> **Les morts ne parlent pas !** Tu peux commenter la partie dans le 👻 **Cimetière**.`);
+                    setTimeout(() => warn.delete().catch(() => {}), 5000);
+                    return;
+                }
+            }
+        }
+
+        // 3. IA Sentinel (Silence analysis)
         checkToxicity(message).catch(err => console.error('[Sentinel] Error:', err));
 
         // 3. XP System logic

@@ -20,11 +20,12 @@ module.exports = {
             // --- Music Channel Restriction ---
             const musicCommands = ['play', 'pause', 'skip', 'stop', 'back', 'loop', 'queue', 'nowplaying'];
             if (musicCommands.includes(interaction.commandName)) {
+                if (!interaction.guild) return;
                 const configCache = require('../services/configCache');
                 const channelConfig = await configCache.getConfig(interaction.guild.id, 'channels');
                 if (channelConfig) {
                     const musicTextChannelId = channelConfig.musicTextChannelId;
-                    const isVoiceChat = interaction.channel.type === ChannelType.GuildVoice;
+                    const isVoiceChat = interaction.channel?.type === ChannelType.GuildVoice;
 
                     if (musicTextChannelId && interaction.channelId !== musicTextChannelId && !isVoiceChat) {
                         return interaction.reply({
