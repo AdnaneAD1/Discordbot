@@ -214,8 +214,8 @@ async function handleWerewolfInteraction(interaction) {
         } else if (customId === 'lg_wolf_vote') {
             if (game.state !== 'NIGHT') return interaction.reply({ content: '❌ Ce n\'est pas le moment de chasser.', flags: [64] });
             const wolfVoter = game.players.get(interaction.user.id);
-            // Seuls les loups-garous (team WEREWOLF) peuvent voter — pas le Loup Blanc (solo)
-            if (!wolfVoter || wolfVoter.role.team !== 'WEREWOLF') {
+            // Seuls les Loups-Garous classiques votent — pas le Loup Blanc (solo) ni le Sorcier (espion)
+            if (!wolfVoter || wolfVoter.role.team !== 'WEREWOLF' || wolfVoter.role.id === 'sorcerer') {
                 return interaction.reply({ content: '❌ Tu ne participes pas au vote de la meute.', flags: [64] });
             }
             game.nightActions.wolfVotes.set(interaction.user.id, values[0]);

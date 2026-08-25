@@ -498,23 +498,27 @@ class Game {
         if (wolves.length > 0) {
             // Create a private thread for wolves
             try {
-                if (!this.wolfThread) {
-                    this.wolfThread = await this.channel.threads.create({
-                        name: '🐺 Meute des Loups',
-                        type: ChannelType.PrivateThread,
-                        autoArchiveDuration: 60
-                    });
-                    // Add only WEREWOLF-team players (not White Wolf)
-                    for (const w of wolves) {
-                        try {
-                            await this.wolfThread.members.add(w.id);
-                        } catch (e) { console.error("Error adding wolf to thread", e); }
-                    }
-                }
+        // Membres du fil : uniquement les Loups-Garous "classiques".
+        // Le Loup Blanc joue seul (exclus précédemment).
+        // Le Sorcier est un espion — les loups ne le connaissent PAS (il ne va pas dans le fil).
+        const wolfThreadMembers = wolves.filter(p => p.role.id !== 'sorcerer');
+        if (!this.wolfThread) {
+            this.wolfThread = await this.channel.threads.create({
+                name: '🐺 Meute des Loups',
+                type: ChannelType.PrivateThread,
+                autoArchiveDuration: 60
+            });
+            for (const w of wolfThreadMembers) {
+                try {
+                    await this.wolfThread.members.add(w.id);
+                } catch (e) { console.error("Error adding wolf to thread", e); }
+            }
+        }
 
-                // Liste des loups actifs dans le fil (pour rappel de contexte)
-                const wolfNames = wolves.map(w => `**${w.username}**`).join(', ');
-                await this.wolfThread.send(`🐺 **La meute se réveille !** (Nuit ${this.turn})\nLoups présents : ${wolfNames}`);
+                // Mentionner chaque loup pour qu'ils soient notifiés (ping Discord)
+                const wolfMentions = wolfThreadMembers.map(w => `<@${w.id}>`).join(' ');
+                const wolfNames = wolfThreadMembers.map(w => `**${w.username}**`).join(', ');
+                await this.wolfThread.send(`${wolfMentions}\n🐺 **La meute se réveille !** (Nuit ${this.turn})\nLoups présents : ${wolfNames}`);
 
                 // Les cibles possibles : tous les joueurs vivants SAUF les loups et le Loup Blanc
                 const aliveTargets = Array.from(this.players.values()).filter(p =>
@@ -575,6 +579,9 @@ class Game {
 
         this.nightMessage = await this.thread.send({ embeds: [nightEmbed] });
 
+        // Rôles sans action nocturne interactive (pas de ping pour eux la nuit)
+        const PASSIVE_NIGHT_ROLES = new Set(['mentalist', 'hunter', 'elder', 'dictator', 'villager', 'sorcerer']);
+
         // Appels des pouvoirs nocturnes (onNight) AVANT de démarrer le timer
         for (const player of this.players.values()) {
             if (player.isAlive && player.role) {
@@ -583,6 +590,17 @@ class Game {
                 if (player.powerless) {
                     if (thread) await thread.send("🔇 **Tu as perdu tes pouvoirs.** (L'Ancien a été tué par le village)");
                     continue;
+                }
+
+                // Ping de notification si ce rôle a une action à effectuer cette nuit
+                const hasNightAction = !PASSIVE_NIGHT_ROLES.has(player.role.id);
+                // Loup Blanc : seulement les nuits paires
+                const isWhiteWolfInactive = player.role.id === 'white_werewolf' && this.turn % 2 !== 0;
+                // Rôles nuit 1 uniquement
+                const isFirstNightOnly = ['cupid', 'heir', 'wild_child'].includes(player.role.id) && this.turn !== 1;
+
+                if (thread && hasNightAction && !isWhiteWolfInactive && !isFirstNightOnly) {
+                    await thread.send(`<@${player.id}> 🌙 **C'est la nuit !** Tu dois prendre une décision avant <t:${Math.floor((Date.now() + (timerSecs * 1000)) / 1000)}:R>.`);
                 }
 
                 const msg = await player.role.onNight(this, player, unixTimestamp, thread);
@@ -619,7 +637,8 @@ class Game {
         }
 
         const alivePlayers = Array.from(this.players.values()).filter(p => p.isAlive);
-        const wolvesCount = alivePlayers.filter(p => p.role.team === 'WEREWOLF').length;
+        // Sorcier exclu du vote : c'est un espion solo, pas un votant de la meute
+        const wolvesCount = alivePlayers.filter(p => p.role.team === 'WEREWOLF' && p.role.id !== 'sorcerer').length;
         const wolvesVoted = this.nightActions.wolfVotes.size;
 
         const hasSeer = alivePlayers.some(p => p.role.id === 'seer');
@@ -684,8 +703,8 @@ class Game {
                 }
                 victimId = Object.keys(counts).reduce((a, b) => counts[a] > counts[b] ? a : b);
 
-                // Loup Blanc exclu : il n'est pas dans la meute, son vote ne compte pas
-                const wolvesVoters = Array.from(this.players.values()).filter(p => p.isAlive && p.role.team === 'WEREWOLF').length;
+                // Sorcier exclu : il ne vote pas avec la meute (les loups ne le connaissent pas)
+                const wolvesVoters = Array.from(this.players.values()).filter(p => p.isAlive && p.role.team === 'WEREWOLF' && p.role.id !== 'sorcerer').length;
                 isUnanimous = (counts[victimId] === wolvesVoters);
             }
             this.isWolfUnanimous = isUnanimous;
@@ -739,6 +758,8 @@ class Game {
             const thread = this.playerThreads.get(witch.id);
             if (thread && (witch.role.hasLifePotion || witch.role.hasDeathPotion)) {
                 this.nightActions.witchActions = { save: null, kill: null, skip: false }; // Reset for resolution phase
+                // Ping la Sorcière pour qu'elle soit notifiée
+                await thread.send(`<@${witch.id}> 🧪 **C'est ton tour d'agir !** Les loups ont frappé, à toi de décider.`);
                 await witch.role.onNight(this, witch, unixTimestamp, thread);
                 count++;
             }
@@ -804,8 +825,8 @@ class Game {
                     try {
                         const t1 = this.playerThreads.get(p1.id);
                         const t2 = this.playerThreads.get(p2.id);
-                        if (t1) await t1.send(`💘 Tu es amoureux de **${p2.username}** ! Si l'un meurt, l'autre aussi.`);
-                        if (t2) await t2.send(` Tu es amoureux de **${p1.username}** ! Si l'un meurt, l'autre aussi.`);
+                        if (t1) await t1.send(`💘 **Tu es amoureux de **${p2.username}** !** Si l'un de vous meurt, l'autre mourra aussi de chagrin.`);
+                        if (t2) await t2.send(`💘 **Tu es amoureux de **${p1.username}** !** Si l'un de vous meurt, l'autre mourra aussi de chagrin.`);
                     } catch (e) { }
                 }
             }
@@ -1065,10 +1086,10 @@ class Game {
                     if (heirThread) {
                         await heirThread.send(`📜 Ton protecteur est mort. Tu hérites de son rôle : **${p.role.name}** !`);
                     }
-                    // Ajouter au thread des loups si nécessaire
-                    if ((p.role.team === 'WEREWOLF' || p.role.id === 'white_werewolf') && this.wolfThread) {
+                    // Ajouter au thread des loups si le nouveau rôle est un vrai loup (pas Sorcier, pas Loup Blanc)
+                    if (p.role.team === 'WEREWOLF' && p.role.id !== 'sorcerer' && p.role.id !== 'white_werewolf' && this.wolfThread) {
                         await this.wolfThread.members.add(p.id);
-                        await this.wolfThread.send(`🐺 L'Héritier <@${p.id}> a rejoint la meute suite à un décès !`);
+                        await this.wolfThread.send(`🐺 L'Héritier <@${p.id}> a rejoint la meute suite au décès !`);
                     }
                 } catch (e) {
                     console.error(`[ERROR] Failed to send Heir notification to ${p.id}:`, e.message);
@@ -1090,9 +1111,12 @@ class Game {
                         // Ajouter au thread des loups
                         if (this.wolfThread) {
                             await this.wolfThread.members.add(p.id);
-                            const wolves = Array.from(this.players.values()).filter(pl => pl.isAlive && (pl.role.team === 'WEREWOLF' || pl.role.id === 'white_werewolf'));
-                            const wolfNames = wolves.map(w => `**${w.username}**`).join(', ');
-                            await this.wolfThread.send(`🐺 Bienvenue à <@${p.id}> dans la meute ! Les loups actuels sont : ${wolfNames}.`);
+                            // Liste propre : vrais loups uniquement (pas Loup Blanc ni Sorcier)
+                            const packMembers = Array.from(this.players.values()).filter(pl =>
+                                pl.isAlive && pl.role.team === 'WEREWOLF' && pl.role.id !== 'sorcerer'
+                            );
+                            const wolfNames = packMembers.map(w => `**${w.username}**`).join(', ');
+                            await this.wolfThread.send(`🐺 Bienvenue à <@${p.id}> dans la meute ! La meute actuelle : ${wolfNames}.`);
                         }
                     }
                 } catch (e) {
@@ -1248,7 +1272,9 @@ class Game {
                 })));
 
             const row = new ActionRowBuilder().addComponents(select);
-            this.votingMessage = await this.thread.send({ embeds: [embed], components: [row] });
+            // Mentionner tous les joueurs vivants pour qu'ils soient notifiés du vote
+            const aliveMentions = alivePlayers.map(p => `<@${p.id}>`).join(' ');
+            this.votingMessage = await this.thread.send({ content: `${aliveMentions}\n⛏️ **Le village doit voter !**`, embeds: [embed], components: [row] });
         }
 
         this.startTimer(timerSecs, async () => {
