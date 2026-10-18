@@ -506,7 +506,7 @@ async function playTrack(player, track) {
 /**
  * Recherche des pistes (Gère Lavalink v4 avec Retry multi-nœuds et multi-sources)
  */
-async function search(query, requester) {
+async function search(query, requester, platform = 'youtube') {
     if (!shoukaku || !shoukaku.nodes) {
         throw new Error('Le système musical n\'est pas encore initialisé.');
     }
@@ -519,16 +519,42 @@ async function search(query, requester) {
     const stickyNode = getStickyNode();
     const sortedNodes = nodes.sort((a, b) => (a.name === stickyNode?.name ? -1 : 1));
 
-    // Préparer les variantes de recherche si ce n'est pas une URL directe
+    // Préparer les variantes de recherche selon la plateforme choisie
     const queriesToTry = [];
     if (query.startsWith('http://') || query.startsWith('https://')) {
         queriesToTry.push(query);
     } else if (query.includes(':') && Object.values(SEARCH_ENGINES).some(prefix => query.startsWith(prefix))) {
         queriesToTry.push(query);
     } else {
-        queriesToTry.push(`ytsearch:${query}`);
-        queriesToTry.push(`ytmsearch:${query}`);
-        queriesToTry.push(`scsearch:${query}`);
+        const plat = (platform || 'youtube').toLowerCase();
+        const prefixMap = {
+            'spotify': SEARCH_ENGINES.SPOTIFY,
+            'deezer': SEARCH_ENGINES.DEEZER,
+            'applemusic': SEARCH_ENGINES.APPLE_MUSIC,
+            'ytmusic': SEARCH_ENGINES.YOUTUBE_MUSIC,
+            'soundcloud': SEARCH_ENGINES.SOUNDCLOUD,
+            'youtube': SEARCH_ENGINES.YOUTUBE
+        };
+
+        const primaryPrefix = prefixMap[plat] || SEARCH_ENGINES.YOUTUBE;
+        queriesToTry.push(`${primaryPrefix}:${query}`);
+
+        // Ajout des fallbacks pour garantir qu'un résultat soit toujours trouvé
+        const fallbackPrefixes = [
+            SEARCH_ENGINES.SPOTIFY,
+            SEARCH_ENGINES.DEEZER,
+            SEARCH_ENGINES.YOUTUBE,
+            SEARCH_ENGINES.YOUTUBE_MUSIC,
+            SEARCH_ENGINES.APPLE_MUSIC,
+            SEARCH_ENGINES.SOUNDCLOUD
+        ];
+
+        for (const p of fallbackPrefixes) {
+            const candidate = `${p}:${query}`;
+            if (!queriesToTry.includes(candidate)) {
+                queriesToTry.push(candidate);
+            }
+        }
     }
 
     let lastError = null;

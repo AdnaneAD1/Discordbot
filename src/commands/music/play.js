@@ -4,10 +4,26 @@ const { getPlayer, search, playTrack, isMusicAvailable } = require('../../servic
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('play')
-        .setDescription('Joue une musique depuis YouTube ou Spotify')
-        .addStringOption(option => option.setName('query').setDescription('Nom de la musique ou lien').setRequired(true)),
+        .setDescription('Joue une musique depuis Spotify, Deezer, Apple Music, YouTube ou SoundCloud')
+        .addStringOption(option => 
+            option.setName('query')
+                .setDescription('Titre ou lien (Spotify, Deezer, Apple Music, YouTube...)')
+                .setRequired(true))
+        .addStringOption(option =>
+            option.setName('plateforme')
+                .setDescription('Plateforme de recherche')
+                .setRequired(false)
+                .addChoices(
+                    { name: '🟢 Spotify', value: 'spotify' },
+                    { name: '🟣 Deezer', value: 'deezer' },
+                    { name: '🍎 Apple Music', value: 'applemusic' },
+                    { name: '🔴 YouTube', value: 'youtube' },
+                    { name: '🎵 YouTube Music', value: 'ytmusic' },
+                    { name: '🟠 SoundCloud', value: 'soundcloud' }
+                )),
     async execute(interaction) {
         const query = interaction.options.getString('query');
+        const platform = interaction.options.getString('plateforme') || 'youtube';
 
         // Vérifier que le système musical est disponible
         if (!isMusicAvailable()) {
@@ -46,7 +62,7 @@ module.exports = {
 
         try {
             // Rechercher la piste
-            const result = await search(query, interaction.user);
+            const result = await search(query, interaction.user, platform);
             const { loadType, tracks, playlistInfo } = result;
 
             if (!tracks || tracks.length === 0) {

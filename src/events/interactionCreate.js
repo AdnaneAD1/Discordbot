@@ -18,7 +18,7 @@ module.exports = {
             }
 
             // --- Music Channel Restriction ---
-            const musicCommands = ['play', 'pause', 'skip', 'stop', 'back', 'loop', 'queue', 'nowplaying'];
+            const musicCommands = ['play', 'spotify', 'deezer', 'applemusic', 'pause', 'skip', 'stop', 'back', 'loop', 'queue', 'nowplaying'];
             if (musicCommands.includes(interaction.commandName)) {
                 if (!interaction.guild) return;
                 const configCache = require('../services/configCache');
