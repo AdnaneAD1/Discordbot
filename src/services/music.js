@@ -15,7 +15,7 @@ const { isGuildPremium } = require('./subscriptions');
 function getNodes() {
     const nodes = [];
 
-    // Nœud principal depuis les variables d'environnement
+    // Nœud principal personnalisé depuis les variables d'environnement
     if (process.env.LAVALINK_HOST && process.env.LAVALINK_PORT) {
         nodes.push({
             name: 'CustomMainNode',
@@ -25,15 +25,18 @@ function getNodes() {
         });
     }
 
-    // Nœuds de secours opérationnels
+    // Nœuds de secours publics opérationnels et vérifiés (Lavalink v4)
     const publicNodes = [
         { name: 'Serenetia-Main', url: 'lavalinkv4.serenetia.com:443', auth: 'https://dsc.gg/ajidevserver', secure: true },
-        { name: 'Serenetia-Backup', url: 'lavalink.serenetia.com:443', auth: 'https://dsc.gg/ajidevserver', secure: true }
+        { name: 'Serenetia-Backup', url: 'lavalink.serenetia.com:443', auth: 'https://dsc.gg/ajidevserver', secure: true },
+        { name: 'Nazha', url: 'lavalink.nazha.online:443', auth: 'nazhafreelava', secure: true },
+        { name: 'Jirayu', url: 'lavalink.jirayu.net:443', auth: 'youshallnotpass', secure: true },
+        { name: 'AneFaiz', url: 'lava-v4.millohost.my.id:443', auth: 'https://discord.gg/mjS5J2K3ep', secure: true }
     ];
 
-    // On ajoute les nœuds de secours uniquement s'ils ne sont pas déjà le nœud principal
+    // On ajoute les nœuds de secours uniquement s'ils ne sont pas déjà configurés
     for (const pNode of publicNodes) {
-        if (!nodes.some(n => n.url === pNode.url)) {
+        if (!nodes.some(n => n.url.toLowerCase() === pNode.url.toLowerCase())) {
             nodes.push(pNode);
         }
     }
@@ -50,7 +53,7 @@ let forcedNodeName = null; // Pour forcer un nœud spécifique lors des retries
  * Récupère le meilleur nœud "sticky" (récupère le premier disponible et y reste)
  */
 function getStickyNode() {
-    if (!shoukaku) return null;
+    if (!shoukaku || !shoukaku.nodes) return null;
 
     // Si on a déjà un nœud sélectionné et qu'il est connecté, on le garde
     if (currentStickyNodeName) {
@@ -80,8 +83,9 @@ const players = new Map();
  * Classe Player personnalisée pour gérer la queue et les métadonnées
  */
 class MusicPlayer {
-    constructor(guildId, connection) {
-        this.guildId = guildId;
+    constructor(guildId, voiceChannelId, connection) {
+        this.guildId = String(guildId);
+        this.voiceChannelId = voiceChannelId ? String(voiceChannelId) : null;
         this.connection = connection;
         this.queue = [];
         this.history = []; // Stockage des morceaux déjà joués
@@ -111,7 +115,7 @@ class MusicPlayer {
 
             await db.collection('music_active_queues').doc(this.guildId).set({
                 guildId: this.guildId,
-                voiceChannelId: this.connection.channelId,
+                voiceChannelId: this.voiceChannelId || null,
                 textChannelId: this.textChannel?.id || null,
                 current: this.current || null,
                 queue: this.queue,
@@ -120,7 +124,7 @@ class MusicPlayer {
                 lastUpdate: new Date()
             });
         } catch (error) {
-            console.error(`[Music] Error saving queue for guild ${this.guildId}:`, error);
+            console.error(`[Music] Error saving queue for guild ${this.guildId}:`, error.message || error);
         }
     }
 
@@ -191,7 +195,6 @@ const initMusic = (client) => {
         resumeTimeout: 60,
         reconnectTries: 5,
         restTimeout: 15000,
-        // NodeResolver personnalisé : supporte la sélection forcée pour les retries
         nodeResolver: (nodes) => {
             // Si un nœud est forcé (retry), l'utiliser
             if (forcedNodeName) {
@@ -227,7 +230,7 @@ const initMusic = (client) => {
     });
 
     shoukaku.on('disconnect', (name, playersMoved, moved) => {
-        console.warn(`⚠️ Lavalink Node "${name}" déconnecté. ${playersMoved.length} lecteur(s) affecté(s).`);
+        console.warn(`⚠️ Lavalink Node "${name}" déconnecté. ${playersMoved?.length || 0} lecteur(s) affecté(s).`);
         if (moved) {
             console.log(`🔄 Lecteurs migrés vers un autre nœud.`);
         }
@@ -237,7 +240,6 @@ const initMusic = (client) => {
         console.log(`🔄 Tentative de reconnexion au nœud "${name}" (${info})`);
     });
 
-    // Debug logging pour diagnostiquer les problèmes de connexion vocale
     shoukaku.on('debug', (name, info) => {
         if (typeof info === 'string' && (info.includes('Voice') || info.includes('voice') || info.includes('Server') || info.includes('Session'))) {
             console.log(`[Shoukaku Debug] [${name}] ${info}`);
@@ -245,7 +247,7 @@ const initMusic = (client) => {
     });
 
     shoukaku.on('raw', (name, json) => {
-        if (json.op === 'event' || json.op === 'playerUpdate') return; // Skip noisy events
+        if (json.op === 'event' || json.op === 'playerUpdate') return;
         console.log(`[Shoukaku Raw] [${name}] op=${json.op}`);
     });
 
@@ -256,14 +258,38 @@ const initMusic = (client) => {
  * Crée ou récupère un player pour un serveur
  */
 async function getPlayer(guildId, channelId, shardId) {
-    if (players.has(guildId)) {
-        return players.get(guildId);
-    }
-
-    // Assurer que les paramètres sont au bon format pour Shoukaku/Lavalink v4
     const sGuildId = String(guildId);
     const sChannelId = String(channelId);
     const nShardId = Number(shardId) || 0;
+
+    // Si un player existe déjà
+    if (players.has(sGuildId)) {
+        const player = players.get(sGuildId);
+        const conn = shoukaku?.connections?.get(sGuildId);
+
+        // Si la connexion vocale sous-jacente est fermée/déconnectée
+        if (!conn || conn.state === 3 /* DISCONNECTED */) {
+            console.log(`[Music] 🔄 Connexion vocale expirée pour ${sGuildId}, recréation...`);
+            destroyPlayer(sGuildId);
+        } else {
+            // Si le salon a changé, déplacer la connexion
+            if (player.voiceChannelId !== sChannelId) {
+                try {
+                    conn.channelId = sChannelId;
+                    conn.sendVoiceUpdate();
+                    player.voiceChannelId = sChannelId;
+                    player.saveQueue();
+                } catch (e) {
+                    console.error(`[Music] Erreur lors du changement de salon vocal pour ${sGuildId}:`, e.message);
+                }
+            }
+            return player;
+        }
+    }
+
+    if (!shoukaku || !shoukaku.nodes) {
+        throw new Error('Le système musical n\'est pas initialisé');
+    }
 
     // Récupérer tous les nœuds connectés, triés par pénalités
     const allNodes = Array.from(shoukaku.nodes.values())
@@ -271,7 +297,7 @@ async function getPlayer(guildId, channelId, shardId) {
         .sort((a, b) => a.penalties - b.penalties);
 
     if (allNodes.length === 0) {
-        throw new Error('Aucun nœud Lavalink disponible');
+        throw new Error('Aucun nœud Lavalink disponible actuellement');
     }
 
     console.log(`[Music] 📡 ${allNodes.length} nœud(s) Lavalink connecté(s): ${allNodes.map(n => n.name).join(', ')}`);
@@ -283,10 +309,18 @@ async function getPlayer(guildId, channelId, shardId) {
         const targetNode = allNodes[i];
         console.log(`[Music] 🔄 Tentative via "${targetNode.name}" (session: ${targetNode.sessionId}) [${i + 1}/${allNodes.length}]...`);
 
-        // Forcer Shoukaku à utiliser CE nœud via notre nodeResolver
         forcedNodeName = targetNode.name;
 
         try {
+            // Nettoyer toute ancienne connexion orpheline dans Shoukaku avant de joindre
+            if (shoukaku.connections.has(sGuildId)) {
+                try {
+                    const oldConn = shoukaku.connections.get(sGuildId);
+                    oldConn.disconnect();
+                    shoukaku.connections.delete(sGuildId);
+                } catch (_) {}
+            }
+
             const connection = await shoukaku.joinVoiceChannel({
                 guildId: sGuildId,
                 channelId: sChannelId,
@@ -299,12 +333,19 @@ async function getPlayer(guildId, channelId, shardId) {
             currentStickyNodeName = targetNode.name;
             console.log(`[Music] ✅ Connecté au salon vocal via "${targetNode.name}" !`);
 
-            const player = new MusicPlayer(sGuildId, connection);
+            const player = new MusicPlayer(sGuildId, sChannelId, connection);
             players.set(sGuildId, player);
 
             // Gérer la fin d'une piste
             connection.on('end', async (data) => {
                 if (data.reason === 'replaced') return;
+
+                if (data.reason === 'loadFailed') {
+                    console.warn(`[Music] ⚠️ Piste précédente marquée en échec (loadFailed). Passage au morceau suivant...`);
+                    if (player.textChannel) {
+                        player.textChannel.send('⚠️ Ce morceau n\'a pas pu être lu. Passage au suivant...').catch(() => {});
+                    }
+                }
 
                 const nextTrack = player.nextTrack();
                 if (nextTrack) {
@@ -317,13 +358,41 @@ async function getPlayer(guildId, channelId, shardId) {
                 }
             });
 
+            // Gérer les exceptions de piste (ex: vidéo restreinte ou format audio non supporté)
+            connection.on('exception', async (data) => {
+                console.error(`[Music] ❌ TrackException sur ${sGuildId}:`, data.exception?.message || data);
+                if (player.textChannel) {
+                    player.textChannel.send(`⚠️ Erreur de lecture : **${data.exception?.message || 'Erreur audio'}**. Morceau suivant...`).catch(() => {});
+                }
+                const nextTrack = player.nextTrack();
+                if (nextTrack) {
+                    await playTrack(player, nextTrack);
+                } else {
+                    destroyPlayer(sGuildId);
+                }
+            });
+
+            // Gérer les blocages de streaming (TrackStuckEvent)
+            connection.on('stuck', async (data) => {
+                console.warn(`[Music] ⚠️ Piste bloquée sur ${sGuildId} (${data.thresholdMs}ms). Morceau suivant...`);
+                const nextTrack = player.nextTrack();
+                if (nextTrack) {
+                    await playTrack(player, nextTrack);
+                } else {
+                    destroyPlayer(sGuildId);
+                }
+            });
+
             connection.on('closed', (data) => {
-                console.warn(`⚠️ Connexion vocale fermée pour ${sGuildId}:`, data.reason);
-                destroyPlayer(sGuildId);
+                console.warn(`⚠️ Connexion vocale fermée pour ${sGuildId} (code: ${data.code}, raison: ${data.reason})`);
+                // Déconnexion volontaire ou expulsion (ex: 4014)
+                if (data.code === 4014 || data.code === 4006 || data.code === 1000) {
+                    destroyPlayer(sGuildId);
+                }
             });
 
             connection.on('error', (error) => {
-                console.error(`❌ Erreur player ${sGuildId}:`, error);
+                console.error(`❌ Erreur player ${sGuildId}:`, error.message || error);
             });
 
             return player;
@@ -331,38 +400,19 @@ async function getPlayer(guildId, channelId, shardId) {
             lastError = error;
             forcedNodeName = null;
 
-            // Logger les détails de l'erreur
             console.error(`[Music] ❌ Échec via "${targetNode.name}": ${error.message || error}`);
-            if (error.name === 'RestError') {
-                console.error(`[Music] Détails REST - Status: ${error.status}, Path: ${error.path}`);
-                // Logger l'état de la connexion vocale pour diagnostiquer
-                const conn = shoukaku.connections.get(sGuildId);
-                if (conn) {
-                    console.error(`[Music] 🔍 Voice State Debug:`, JSON.stringify({
-                        sessionId: conn.sessionId || 'NULL',
-                        hasServerUpdate: !!conn.serverUpdate,
-                        token: conn.serverUpdate?.token ? 'present' : 'NULL',
-                        endpoint: conn.serverUpdate?.endpoint || 'NULL'
-                    }));
-                } else {
-                    console.error(`[Music] 🔍 Aucune connexion vocale trouvée (nettoyée par Shoukaku)`);
-                }
-            }
 
-            // Invalider le sticky si c'est celui qui a échoué
             if (currentStickyNodeName === targetNode.name) {
                 currentStickyNodeName = null;
             }
 
-            // Attendre avant le prochain essai
             if (i < allNodes.length - 1) {
-                console.log(`[Music] ⏳ Attente 3s avant d'essayer le nœud suivant...`);
-                await new Promise(resolve => setTimeout(resolve, 3000));
+                console.log(`[Music] ⏳ Essai du nœud suivant...`);
+                await new Promise(resolve => setTimeout(resolve, 1000));
             }
         }
     }
 
-    // Tous les nœuds ont échoué
     console.error(`[Music] 💀 Tous les nœuds Lavalink ont échoué (${allNodes.length} testés).`);
     throw lastError;
 }
@@ -371,114 +421,152 @@ async function getPlayer(guildId, channelId, shardId) {
  * Joue une piste
  */
 async function playTrack(player, track) {
+    if (!player || !track || !player.connection) return;
+
     player.current = track;
     player.skipVotes = new Set();
     player.saveQueue();
 
-    await player.connection.playTrack({ track: { encoded: track.encoded } });
+    try {
+        await player.connection.playTrack({ track: { encoded: track.encoded } });
+    } catch (err) {
+        console.error(`[Music] Erreur lors de la lecture sur ${player.guildId}:`, err.message || err);
+        if (player.textChannel) {
+            player.textChannel.send(`❌ Erreur lors du lancement de la lecture : ${err.message || 'Erreur inconnue'}`).catch(() => {});
+        }
+        const next = player.nextTrack();
+        if (next) return playTrack(player, next);
+        return;
+    }
 
     // Envoyer l'embed "En lecture"
     if (player.textChannel) {
-        const row = new ActionRowBuilder()
-            .addComponents(
-                new ButtonBuilder().setCustomId('music_back').setEmoji('⏮️').setStyle(ButtonStyle.Primary),
-                new ButtonBuilder().setCustomId('music_pause').setEmoji('⏸️').setStyle(ButtonStyle.Danger),
-                new ButtonBuilder().setCustomId('music_skip').setEmoji('⏭️').setStyle(ButtonStyle.Primary),
-                new ButtonBuilder().setCustomId('music_stop').setEmoji('⏹️').setStyle(ButtonStyle.Secondary),
-                new ButtonBuilder().setCustomId('music_loop').setEmoji('🔁').setStyle(ButtonStyle.Secondary)
-            );
+        try {
+            const row = new ActionRowBuilder()
+                .addComponents(
+                    new ButtonBuilder().setCustomId('music_back').setEmoji('⏮️').setStyle(ButtonStyle.Primary),
+                    new ButtonBuilder().setCustomId('music_pause').setEmoji('⏸️').setStyle(ButtonStyle.Danger),
+                    new ButtonBuilder().setCustomId('music_skip').setEmoji('⏭️').setStyle(ButtonStyle.Primary),
+                    new ButtonBuilder().setCustomId('music_stop').setEmoji('⏹️').setStyle(ButtonStyle.Secondary),
+                    new ButtonBuilder().setCustomId('music_loop').setEmoji('🔁').setStyle(ButtonStyle.Secondary)
+                );
 
-        const row2 = new ActionRowBuilder()
-            .addComponents(
-                new ButtonBuilder().setCustomId('music_queue').setEmoji('📝').setLabel('File').setStyle(ButtonStyle.Secondary),
-                new ButtonBuilder().setCustomId('music_voteskip').setEmoji('🗳️').setLabel('Vote Skip').setStyle(ButtonStyle.Secondary),
-                new ButtonBuilder().setCustomId('music_shuffle').setEmoji('🔀').setLabel('Aléatoire').setStyle(ButtonStyle.Secondary)
-            );
+            const row2 = new ActionRowBuilder()
+                .addComponents(
+                    new ButtonBuilder().setCustomId('music_queue').setEmoji('📝').setLabel('File').setStyle(ButtonStyle.Secondary),
+                    new ButtonBuilder().setCustomId('music_voteskip').setEmoji('🗳️').setLabel('Vote Skip').setStyle(ButtonStyle.Secondary),
+                    new ButtonBuilder().setCustomId('music_shuffle').setEmoji('🔀').setLabel('Aléatoire').setStyle(ButtonStyle.Secondary)
+                );
 
-        const embed = new EmbedBuilder()
-            .setColor('#febc11')
-            .setTitle('🎵 En lecture')
-            .setDescription(`**[${track.info.title}](${track.info.uri})**`)
-            .setThumbnail(track.info.artworkUrl || null)
-            .addFields(
-                { name: 'Durée', value: formatTime(track.info.length), inline: true },
-                { name: 'Artiste', value: track.info.author || 'Inconnu', inline: true }
-            )
-            .setFooter({ text: `Demandé par ${track.requester?.username || 'Inconnu'}` });
+            const artworkUrl = (track.info?.artworkUrl && typeof track.info.artworkUrl === 'string' && track.info.artworkUrl.startsWith('http'))
+                ? track.info.artworkUrl
+                : null;
 
-        // Supprimer l'ancien message
-        if (player.nowPlayingMessage) {
-            player.nowPlayingMessage.delete().catch(() => { });
-        }
+            const embed = new EmbedBuilder()
+                .setColor('#febc11')
+                .setTitle('🎵 En lecture')
+                .setDescription(`**[${track.info.title}](${track.info.uri || 'https://discord.com'})**`)
+                .addFields(
+                    { name: 'Durée', value: formatTime(track.info.length), inline: true },
+                    { name: 'Artiste', value: track.info.author || 'Inconnu', inline: true }
+                )
+                .setFooter({ text: `Demandé par ${track.requester?.username || 'Inconnu'}` });
 
-        // Vérifier le premium pour l'affichage
-        const premiumStatus = await isGuildPremium(player.guildId);
+            if (artworkUrl) {
+                embed.setThumbnail(artworkUrl);
+            }
 
-        if (!premiumStatus.isPremium) {
-            // Affichage simplifié "Clean Mode" pour les non-Premium
-            player.nowPlayingMessage = await player.textChannel.send({
-                content: `🎵 **En train de jouer : [${track.info.title}](${track.info.uri})** 🎧`,
-                components: [row] // Uniquement la première rangée (contrôles principaux)
-            }).catch(() => null);
-        } else {
-            // Affichage avec Embed pour les premium
-            player.nowPlayingMessage = await player.textChannel.send({
-                embeds: [embed],
-                components: [row, row2]
-            }).catch(() => null);
+            // Supprimer l'ancien message
+            if (player.nowPlayingMessage) {
+                player.nowPlayingMessage.delete().catch(() => { });
+            }
+
+            // Vérifier le premium pour l'affichage
+            const premiumStatus = await isGuildPremium(player.guildId).catch(() => ({ isPremium: true }));
+
+            if (!premiumStatus.isPremium) {
+                // Affichage simplifié "Clean Mode" pour les non-Premium
+                player.nowPlayingMessage = await player.textChannel.send({
+                    content: `🎵 **En train de jouer : [${track.info.title}](${track.info.uri || ''})** 🎧`,
+                    components: [row]
+                }).catch(() => null);
+            } else {
+                // Affichage avec Embed pour les premium
+                player.nowPlayingMessage = await player.textChannel.send({
+                    embeds: [embed],
+                    components: [row, row2]
+                }).catch(() => null);
+            }
+        } catch (msgErr) {
+            console.error('[Music] Erreur notification NowPlaying:', msgErr.message);
         }
     }
 }
 
 /**
- * Recherche des pistes (Gère Lavalink v4 avec Retry sur plusieurs nœuds)
+ * Recherche des pistes (Gère Lavalink v4 avec Retry multi-nœuds et multi-sources)
  */
 async function search(query, requester) {
-    const nodes = Array.from(shoukaku.nodes.values()).filter(n => n.state === 1); // Uniquement les nœuds connectés
-    if (nodes.length === 0) {
-        throw new Error('Aucun nœud Lavalink disponible');
+    if (!shoukaku || !shoukaku.nodes) {
+        throw new Error('Le système musical n\'est pas encore initialisé.');
     }
 
-    // On trie pour mettre le nœud sticky en premier s'il existe
+    const nodes = Array.from(shoukaku.nodes.values()).filter(n => n.state === 1);
+    if (nodes.length === 0) {
+        throw new Error('Aucun nœud Lavalink disponible actuellement');
+    }
+
     const stickyNode = getStickyNode();
     const sortedNodes = nodes.sort((a, b) => (a.name === stickyNode?.name ? -1 : 1));
 
-    const searchQuery = getSearchQuery(query);
+    // Préparer les variantes de recherche si ce n'est pas une URL directe
+    const queriesToTry = [];
+    if (query.startsWith('http://') || query.startsWith('https://')) {
+        queriesToTry.push(query);
+    } else if (query.includes(':') && Object.values(SEARCH_ENGINES).some(prefix => query.startsWith(prefix))) {
+        queriesToTry.push(query);
+    } else {
+        queriesToTry.push(`ytsearch:${query}`);
+        queriesToTry.push(`ytmsearch:${query}`);
+        queriesToTry.push(`scsearch:${query}`);
+    }
+
     let lastError = null;
 
-    // Tentative sur chaque nœud disponible jusqu'à ce qu'un fonctionne
-    for (const node of sortedNodes) {
-        try {
-            const result = await node.rest.resolve(searchQuery);
+    for (const q of queriesToTry) {
+        for (const node of sortedNodes) {
+            try {
+                const result = await node.rest.resolve(q);
 
-            if (!result || result.loadType === 'empty') continue;
-            if (result.loadType === 'error') {
-                console.error(`[Music] Erreur sur le nœud ${node.name}:`, result.data);
-                continue;
+                if (!result || result.loadType === 'empty') continue;
+                if (result.loadType === 'error') {
+                    console.warn(`[Music] Erreur sur le nœud ${node.name} (${q}):`, result.data);
+                    continue;
+                }
+
+                let tracks = [];
+                let playlistInfo = null;
+
+                if (result.loadType === 'playlist') {
+                    tracks = result.data.tracks || [];
+                    playlistInfo = result.data.info;
+                } else if (result.loadType === 'track') {
+                    tracks = [result.data];
+                } else if (result.loadType === 'search') {
+                    tracks = Array.isArray(result.data) ? result.data : (result.data?.tracks || []);
+                }
+
+                if (tracks.length > 0) {
+                    const formattedTracks = tracks.map(track => ({
+                        ...track,
+                        requester
+                    }));
+                    return { loadType: result.loadType, tracks: formattedTracks, playlistInfo };
+                }
+            } catch (error) {
+                console.error(`[Music] Échec de recherche sur le nœud ${node.name} (${q}):`, error.message || error);
+                lastError = error;
             }
-
-            let tracks = [];
-            let playlistInfo = null;
-
-            if (result.loadType === 'playlist') {
-                tracks = result.data.tracks;
-                playlistInfo = result.data.info;
-            } else if (result.loadType === 'track') {
-                tracks = [result.data];
-            } else if (result.loadType === 'search') {
-                tracks = result.data;
-            }
-
-            if (tracks.length > 0) {
-                const formattedTracks = tracks.map(track => ({
-                    ...track,
-                    requester
-                }));
-                return { loadType: result.loadType, tracks: formattedTracks, playlistInfo };
-            }
-        } catch (error) {
-            console.error(`[Music] Échec de recherche sur le nœud ${node.name}:`, error.message || error);
-            lastError = error;
         }
     }
 
@@ -490,15 +578,20 @@ async function search(query, requester) {
  * Détruit un player
  */
 function destroyPlayer(guildId) {
-    const player = players.get(guildId);
+    const sGuildId = String(guildId);
+    const player = players.get(sGuildId);
     if (player) {
         if (player.nowPlayingMessage) {
             player.nowPlayingMessage.delete().catch(() => { });
         }
-        players.delete(guildId);
-        db.collection('music_active_queues').doc(guildId).delete().catch(() => {});
+        players.delete(sGuildId);
+        db.collection('music_active_queues').doc(sGuildId).delete().catch(() => {});
     }
-    shoukaku.leaveVoiceChannel(guildId);
+    if (shoukaku) {
+        shoukaku.leaveVoiceChannel(sGuildId).catch(err => {
+            console.warn(`[Music] Erreur déconnexion vocale pour ${sGuildId}:`, err.message);
+        });
+    }
 }
 
 /**
@@ -526,18 +619,19 @@ const getShoukaku = () => shoukaku;
 /**
  * Obtient un player existant
  */
-const getExistingPlayer = (guildId) => players.get(guildId);
+const getExistingPlayer = (guildId) => players.get(String(guildId));
 
 /**
  * Obtient le statut des nœuds
  */
 const getNodesStatus = () => {
+    if (!shoukaku || !shoukaku.nodes) return [];
     const status = [];
-    for (const [name, data] of nodeStatus.entries()) {
+    for (const node of shoukaku.nodes.values()) {
         status.push({
-            name,
-            connected: data.connected,
-            lastError: data.lastError
+            name: node.name,
+            connected: node.state === 1,
+            lastError: nodeStatus.get(node.name)?.lastError || null
         });
     }
     return status;
@@ -547,8 +641,8 @@ const getNodesStatus = () => {
  * Vérifie si le système musical est disponible
  */
 const isMusicAvailable = () => {
-    if (!shoukaku) return false;
-    return Array.from(nodeStatus.values()).some(n => n.connected);
+    if (!shoukaku || !shoukaku.nodes) return false;
+    return Array.from(shoukaku.nodes.values()).some(n => n.state === 1);
 };
 
 // =====================

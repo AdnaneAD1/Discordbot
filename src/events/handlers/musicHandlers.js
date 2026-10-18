@@ -91,8 +91,12 @@ async function handleMusicInteraction(interaction) {
 
             const qEmbed = new EmbedBuilder()
                 .setColor('#febc11')
-                .setTitle(`🎶 File d'attente - ${interaction.guild.name}`)
-                .setThumbnail(currentTrack?.info?.artworkUrl || null);
+                .setTitle(`🎶 File d'attente - ${interaction.guild.name}`);
+
+            const qThumb = (currentTrack?.info?.artworkUrl && typeof currentTrack.info.artworkUrl === 'string' && currentTrack.info.artworkUrl.startsWith('http')) ? currentTrack.info.artworkUrl : null;
+            if (qThumb) {
+                qEmbed.setThumbnail(qThumb);
+            }
 
             let qDescription = currentTrack ? `**En cours :**\n[${currentTrack.info.title}](${currentTrack.info.uri}) - \`${formatTime(currentTrack.info.length)}\`\n\n` : '';
 

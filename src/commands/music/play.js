@@ -87,7 +87,8 @@ module.exports = {
             }
         } catch (error) {
             console.error('[Play Command Error]', error);
-            return interaction.editReply('❌ Une erreur est survenue lors de la lecture.');
+            const userMsg = error.message && error.message.length < 150 ? error.message : 'Une erreur est survenue lors de la lecture.';
+            return interaction.editReply(`❌ ${userMsg}`);
         }
     },
 };

@@ -17,8 +17,12 @@ module.exports = {
 
         const embed = new EmbedBuilder()
             .setColor('#febc11')
-            .setTitle(`🎶 File d'attente - ${interaction.guild.name}`)
-            .setThumbnail(currentTrack?.info?.artworkUrl || null);
+            .setTitle(`🎶 File d'attente - ${interaction.guild.name}`);
+
+        const thumbUrl = (currentTrack?.info?.artworkUrl && typeof currentTrack.info.artworkUrl === 'string' && currentTrack.info.artworkUrl.startsWith('http')) ? currentTrack.info.artworkUrl : null;
+        if (thumbUrl) {
+            embed.setThumbnail(thumbUrl);
+        }
 
         let description = '';
 
