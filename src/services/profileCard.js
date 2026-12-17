@@ -119,10 +119,13 @@ async function generateProfileCard(data) {
     ctx.fill();
 
     // Progression
-    const progress = Math.min(1, (xp - currentLevelXp) / (nextLevelXp - currentLevelXp || 1));
-    ctx.fillStyle = accentColor;
-    drawRoundRect(ctx, barX, barY, barWidth * progress, barHeight, 12);
-    ctx.fill();
+    const progress = Math.max(0, Math.min(1, (xp - currentLevelXp) / Math.max(1, nextLevelXp - currentLevelXp)));
+    const fillWidth = barWidth * progress;
+    if (fillWidth > 0) {
+        ctx.fillStyle = accentColor;
+        drawRoundRect(ctx, barX, barY, fillWidth, barHeight, Math.min(12, fillWidth / 2));
+        ctx.fill();
+    }
 
     // Stats XP
     ctx.font = 'bold 14px Arial';

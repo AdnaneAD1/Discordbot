@@ -117,21 +117,22 @@ module.exports = {
             const payload = {
                 embeds: [dashboardEmbed],
                 files: [attachment],
-                components: [row1, row2],
-                flags: [64]
+                components: [row1, row2]
             };
 
-            if (isInitial) {
+            if (isInitial || isDeferredOrReplied) {
                 await interaction.editReply(payload);
             } else {
-                // Pour les updates venant des handlers
-                await interaction.editReply(payload);
+                await interaction.reply({ ...payload, flags: [64] });
             }
 
         } catch (error) {
             console.error('[WelcomeSetup] Erreur dashboard:', error);
-            const errorReply = { content: '❌ Erreur lors de l\'ouverture du panneau de configuration.' };
-            return (isInitial || isDeferredOrReplied) ? interaction.editReply(errorReply) : interaction.followUp(errorReply);
+            const errorReply = { content: '❌ Erreur lors de l\'ouverture du panneau de configuration.', flags: [64] };
+            if (interaction.deferred || interaction.replied) {
+                return interaction.editReply({ content: errorReply.content }).catch(() => {});
+            }
+            return interaction.reply(errorReply).catch(() => {});
         }
     }
 };

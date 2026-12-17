@@ -1,6 +1,6 @@
 const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js');
 const { getUserPlaylists, createPlaylist, addToPlaylist, deletePlaylist, getPlaylist } = require('../../services/playlistManager');
-const { getPlayer, search, playTrack, isMusicAvailable } = require('../../services/music');
+const { getPlayer, getExistingPlayer, search, playTrack, isMusicAvailable } = require('../../services/music');
 const { isGuildPremium } = require('../../services/subscriptions');
 const { Blackjack } = require('../../systems/casino');
 
@@ -102,7 +102,7 @@ module.exports = {
                         trackToAdd = result.tracks[0];
                     } else {
                         // Ajouter la musique actuelle
-                        const player = await getPlayer(guildId);
+                        const player = getExistingPlayer(guildId);
                         if (!player || !player.current) {
                             return interaction.editReply('❌ Aucune musique en cours de lecture à ajouter.');
                         }
@@ -122,22 +122,6 @@ module.exports = {
                         return interaction.editReply('❌ Le système musical est indisponible.');
                     }
 
-                    // Vérification Premium & Coût Lecture
-                    const subStatus = await isGuildPremium(guildId);
-
-                    if (!subStatus.isPremium) {
-                        const COST_PLAY = 200;
-                        const balance = await Blackjack.getBalance(userId);
-
-                        if (balance < COST_PLAY) {
-                            return interaction.editReply(`❌ **Action Payante !**\nLancer une playlist coûte **${COST_PLAY}** 🪙.\nTon solde : ${balance} 🪙.`);
-                        }
-
-                        // Prélèvement
-                        await Blackjack.updateBalance(userId, -COST_PLAY);
-                        // Notification discrète
-                    }
-
                     const playlistName = interaction.options.getString('playlist');
                     const playlists = await getUserPlaylists(userId);
                     const playlist = playlists.find(p => p.name.toLowerCase() === playlistName.toLowerCase());
@@ -151,7 +135,20 @@ module.exports = {
                         return interaction.editReply('❌ Tu dois être dans un salon vocal !');
                     }
 
-                    const player = await getPlayer(guildId, voiceChannel.id);
+                    // Vérification Premium & Coût Lecture (après validation des préconditions)
+                    const subStatus = await isGuildPremium(guildId);
+                    if (!subStatus.isPremium) {
+                        const COST_PLAY = 200;
+                        const balance = await Blackjack.getBalance(userId);
+
+                        if (balance < COST_PLAY) {
+                            return interaction.editReply(`❌ **Action Payante !**\nLancer une playlist coûte **${COST_PLAY}** 🪙.\nTon solde : ${balance} 🪙.`);
+                        }
+
+                        await Blackjack.updateBalance(userId, -COST_PLAY);
+                    }
+
+                    const player = await getPlayer(guildId, voiceChannel.id, interaction.guild.shardId);
                     player.textChannel = interaction.channel;
 
                     interaction.editReply(`⏳ Chargement de la playlist **${playlist.name}** (${playlist.tracks.length} morceaux)...`);

@@ -131,7 +131,7 @@ async function handleSetBanner(interaction, guildId, userId) {
     const bannerUrl = interaction.options.getString('url');
     const subscription = await getUserSubscription(userId);
 
-    if (subscription.tier.id !== 'premium_plus') {
+    if (!['TITAN_SERVER', 'premium_plus'].includes(subscription.tier.id)) {
         return interaction.reply({ content: '⭐ Les bannières sont réservées aux membres **Premium+**.', flags: [64] });
     }
 
@@ -227,6 +227,7 @@ async function handleSetSocial(interaction, guildId, userId) {
 }
 
 async function handleViewProfile(interaction, guildId) {
+    await interaction.deferReply();
     const targetMember = interaction.options.getMember('membre') || interaction.member;
     const targetId = targetMember.id;
 
@@ -240,7 +241,8 @@ async function handleViewProfile(interaction, guildId) {
     ]);
 
     const userData = userDoc.exists ? userDoc.data() : { xp: 0, level: 'Recrue' };
-    const codmGrades = gradesDoc.exists ? gradesDoc.data().paliers : CODM_GRADES;
+    const rawGrades = gradesDoc.exists ? gradesDoc.data().paliers : null;
+    const codmGrades = (Array.isArray(rawGrades) && rawGrades.length > 0) ? rawGrades : CODM_GRADES;
 
     // Vérifier et attribuer de nouveaux badges
     await checkAndAwardBadges(targetId, guildId, targetMember);
@@ -251,18 +253,18 @@ async function handleViewProfile(interaction, guildId) {
 
     // Calculer la progression vers le prochain grade
     const currentGrade = codmGrades.find(g => g.name === userData.level) || codmGrades[0];
-    const currentIndex = codmGrades.findIndex(g => g.name === userData.level);
+    const currentIndex = Math.max(0, codmGrades.findIndex(g => g.name === userData.level));
     const nextGrade = codmGrades[currentIndex + 1];
 
     let progressBar = '';
     let progressPercent = 100;
 
     if (nextGrade) {
-        const currentXp = userData.xp - currentGrade.xp;
-        const neededXp = nextGrade.xp - currentGrade.xp;
-        progressPercent = Math.min(100, Math.floor((currentXp / neededXp) * 100));
+        const currentXp = (userData.xp || 0) - (currentGrade.xp || 0);
+        const neededXp = Math.max(1, nextGrade.xp - (currentGrade.xp || 0));
+        progressPercent = Math.max(0, Math.min(100, Math.floor((currentXp / neededXp) * 100)));
 
-        const filledBlocks = Math.floor(progressPercent / 10);
+        const filledBlocks = Math.max(0, Math.min(10, Math.floor(progressPercent / 10)));
         const emptyBlocks = 10 - filledBlocks;
         progressBar = '█'.repeat(filledBlocks) + '░'.repeat(emptyBlocks);
     } else {
@@ -272,16 +274,18 @@ async function handleViewProfile(interaction, guildId) {
     // Badge d'abonnement (Utilisations des badges définis dans profiles.js)
     let subscriptionBadge = '';
     const { BADGES } = require('../../systems/profiles');
+    const isTitanUser = ['TITAN_SERVER', 'premium_plus'].includes(subscription.tier.id);
+    const isSigmaUser = ['SIGMA_PLAYER', 'premium'].includes(subscription.tier.id);
 
-    if (subscription.tier.id === 'premium_plus') {
+    if (isTitanUser) {
         subscriptionBadge = ` ${BADGES.titan_server.emoji}`;
-    } else if (subscription.tier.id === 'premium') {
+    } else if (isSigmaUser) {
         subscriptionBadge = ` ${BADGES.sigma_player.emoji}`;
     }
 
     // Badge Serveur Titan (Si le serveur est sponsorisé par un Titan)
     let guildBadge = '';
-    if (guildSub.isPremium && guildSub.tier.id === 'premium_plus') {
+    if (guildSub.isPremium && ['TITAN_SERVER', 'premium_plus'].includes(guildSub.tier.id)) {
         guildBadge = ` ${BADGES.titan_guild.emoji}`;
     }
 
@@ -295,7 +299,8 @@ async function handleViewProfile(interaction, guildId) {
         .setThumbnail(targetMember.user.displayAvatarURL({ size: 256 }));
 
     // Bannière (Premium+)
-    if (profile.banner && (subscription.tier.id === 'premium_plus' || targetId === interaction.user.id)) {
+    const hasCustomBanner = Boolean(profile.banner && (isTitanUser || targetId === interaction.user.id));
+    if (hasCustomBanner) {
         embed.setImage(profile.banner);
     }
 
@@ -348,7 +353,7 @@ async function handleViewProfile(interaction, guildId) {
     // Informations de rang (respecte la confidentialité)
     if (privacy.showRank || isOwner) {
         embed.addFields({
-            name: `${currentGrade.emoji} Grade`,
+            name: `${currentGrade.emoji || '🎖️'} Grade`,
             value: `**${userData.level}**`,
             inline: true
         });
@@ -366,7 +371,7 @@ async function handleViewProfile(interaction, guildId) {
         embed.addFields({
             name: '📊 Progression',
             value: nextGrade
-                ? `\`${progressBar}\` ${progressPercent}%\n➜ ${nextGrade.emoji} ${nextGrade.name}`
+                ? `\`${progressBar}\` ${progressPercent}%\n➜ ${nextGrade.emoji || '🎖️'} ${nextGrade.name}`
                 : `\`${progressBar}\` MAX`,
             inline: false
         });
@@ -395,25 +400,27 @@ async function handleViewProfile(interaction, guildId) {
         });
     }
 
-    // Générer l'image du profil
+    // Générer l'image du profil (sauf si bannière personnalisée définie)
     let attachment = null;
-    try {
-        const imageBuffer = await generateProfileCard({
-            member: targetMember,
-            level: userData.level,
-            xp: userData.xp || 0,
-            nextLevelXp: nextGrade ? nextGrade.xp : userData.xp,
-            currentLevelXp: currentGrade.xp,
-            badges: featuredBadges.length > 0 ? featuredBadges : (profile.badges || []).slice(0, 6),
-            background: profile.background || 'default',
-            accentColor: profile.accentColor || '#febc11',
-            bio: profile.bio || '',
-            socials: socials
-        });
-        attachment = new AttachmentBuilder(imageBuffer, { name: `profile_${targetId}.png` });
-        embed.setImage(`attachment://profile_${targetId}.png`);
-    } catch (e) {
-        console.error('[Profile] Erreur génération image:', e);
+    if (!hasCustomBanner) {
+        try {
+            const imageBuffer = await generateProfileCard({
+                member: targetMember,
+                level: userData.level,
+                xp: userData.xp || 0,
+                nextLevelXp: nextGrade ? nextGrade.xp : userData.xp,
+                currentLevelXp: currentGrade.xp,
+                badges: featuredBadges.length > 0 ? featuredBadges : (profile.badges || []).slice(0, 6),
+                background: profile.background || 'default',
+                accentColor: profile.accentColor || '#febc11',
+                bio: profile.bio || '',
+                socials: socials
+            });
+            attachment = new AttachmentBuilder(imageBuffer, { name: `profile_${targetId}.png` });
+            embed.setImage(`attachment://profile_${targetId}.png`);
+        } catch (e) {
+            console.error('[Profile] Erreur génération image:', e);
+        }
     }
 
     embed.setFooter({
@@ -471,7 +478,7 @@ async function handleViewProfile(interaction, guildId) {
                 .setLabel('Bannière')
                 .setEmoji('🖼️')
                 .setStyle(ButtonStyle.Secondary)
-                .setDisabled(subscription.tier.id !== 'premium_plus'),
+                .setDisabled(!isTitanUser),
             new ButtonBuilder()
                 .setCustomId('profile_edit_privacy')
                 .setLabel('Privé')
@@ -492,7 +499,7 @@ async function handleViewProfile(interaction, guildId) {
         payload.files = [attachment];
     }
 
-    await interaction.reply(payload);
+    await interaction.editReply(payload);
 }
 
 async function handleSetBio(interaction, guildId, userId) {

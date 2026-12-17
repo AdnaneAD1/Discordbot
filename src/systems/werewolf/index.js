@@ -91,7 +91,11 @@ class WerewolfManager {
 
                 // Restore players
                 for (const pData of (data.players || [])) {
-                    const user = await this.client.users.fetch(pData.id).catch(() => ({ id: pData.id, username: pData.username }));
+                    const user = await this.client.users.fetch(pData.id).catch(() => ({
+                        id: pData.id,
+                        username: pData.username || 'Joueur inconnu',
+                        displayAvatarURL: () => 'https://cdn.discordapp.com/embed/avatars/0.png'
+                    }));
                     const player = new Player(user);
                     
                     if (pData.roleId) {

@@ -153,7 +153,8 @@ class Game {
             pyroAction: null, // 'GAS' or 'BURN'
         };
         this.isWolfUnanimous = false;
-        this.turn = 1; // Tour actuel
+        this.turn = 0; // Tour actuel (incrémenté à 1 dès la Nuit 1 dans startNight)
+        this.phase = 'LOBBY';
         this.mayorId = null; // ID du Maire élu
         this.logs = []; // Journal des événements
         this.recentDeadIds = []; // Liste des IDs des morts du cycle en cours (pour le Fossoyeur)
@@ -234,8 +235,9 @@ class Game {
                 channelId: this.channel.id,
                 hostId: this.host.id,
                 state: this.state,
-                phase: this.phase,
+                phase: this.phase || this.state || 'LOBBY',
                 turn: this.turn,
+                players: playersData,
                 themeId: this.themeId,
                 threadId: this.thread?.id || null,
                 wolfThreadId: this.wolfThread?.id || null,
@@ -701,8 +703,8 @@ class Game {
 
         this.nightMessage = await this.thread.send({ embeds: [nightEmbed] });
 
-        // Rôles sans action nocturne interactive (pas de ping pour eux la nuit)
-        const PASSIVE_NIGHT_ROLES = new Set(['mentalist', 'hunter', 'elder', 'dictator', 'villager', 'sorcerer', 'gravedigger']);
+        // Rôles sans action nocturne interactive (Sorcière agit en NIGHT_RESOLUTION une fois la cible des loups connue)
+        const PASSIVE_NIGHT_ROLES = new Set(['mentalist', 'hunter', 'elder', 'dictator', 'villager', 'sorcerer', 'gravedigger', 'witch']);
 
         // Appels des pouvoirs nocturnes (onNight) AVANT de démarrer le timer
         for (const player of this.players.values()) {
@@ -713,6 +715,9 @@ class Game {
                     if (thread) await thread.send("🔇 **Tu as perdu tes pouvoirs.** (L'Ancien a été tué par le village)");
                     continue;
                 }
+
+                // La Sorcière n'agit qu'en NIGHT_RESOLUTION via triggerNightResolutionInteractions()
+                if (player.role.id === 'witch') continue;
 
                 // Ping de notification si ce rôle a une action à effectuer cette nuit
                 const hasNightAction = !PASSIVE_NIGHT_ROLES.has(player.role.id);
@@ -1615,6 +1620,8 @@ class Game {
     }
 
     async checkWinCondition() {
+        if (this.state === 'END') return true;
+
         const alivePlayers = Array.from(this.players.values()).filter(p => p.isAlive);
         const wolves = alivePlayers.filter(p => p.role.team === 'WEREWOLF' && p.role.id !== 'sorcerer');
         const villagers = alivePlayers.filter(p => p.role.team === 'VILLAGE');
@@ -1629,11 +1636,10 @@ class Game {
             await this.thread.send('💀 **MATCH NUL !** Personne n\'a survécu à ce carnage.');
             const journalEmbed = await this.generateJournal('Match Nul');
             await this.thread.send({ embeds: [journalEmbed] });
-            return true;
         }
 
         // 1. Victoire du Couple (Priorité)
-        if (alivePlayers.length === 2) {
+        if (!winningTeam && alivePlayers.length === 2) {
             const p1 = alivePlayers[0];
             const p2 = alivePlayers[1];
             if (p1.lover === p2.id) {
@@ -1678,8 +1684,14 @@ class Game {
             await this.thread.send({ embeds: [journalEmbed] });
         }
 
-        // Si une équipe a gagné, enregistrer les statistiques
+        // Si une équipe a gagné (ou match nul), terminer proprement et enregistrer les statistiques
         if (winningTeam) {
+            this.state = 'END';
+            this.clearTimers();
+            if (this.hunterTimer) {
+                clearTimeout(this.hunterTimer);
+                this.hunterTimer = null;
+            }
             await this.recordGameStats(winningTeam);
             this.manager.endGame(this.channel.id);
             this.cleanupThreads(60000);
@@ -1881,7 +1893,7 @@ class Game {
         if (!(await this.checkWinCondition())) {
             if (this.state === 'DAY_VOTING') {
                 await this.startNight();
-            } else if (this.state === 'NIGHT_RESOLUTION') {
+            } else if (this.state === 'NIGHT_RESOLUTION' || this.state === 'DAY') {
                 await this.concludeNight(); // Reprendre la fin de nuit proprement
             } else if (this.state === 'NIGHT') {
                 await this.checkNightEnd();
@@ -1893,23 +1905,27 @@ class Game {
         // S'assurer que tous les joueurs sont en cache pour les mentions
         await cachePlayersForMentions(this.channel.guild, Array.from(this.players.values()));
 
+        const rawDesc = this.logs.join('\n') || "Aucun événement notable.";
+        const safeDesc = rawDesc.length > 4000 ? rawDesc.slice(0, 3997) + '...' : rawDesc;
+
         const embed = new EmbedBuilder()
             .setTitle(`📜 Journal : ${title}`)
-            .setDescription(this.logs.join('\n') || "Aucun événement notable.")
+            .setDescription(safeDesc)
             .setColor(this.theme.color)
             .setTimestamp();
 
         // Reveal all roles - Utiliser Nom + Mention pour parer au bug d'ID
         let revelation = "";
         for (const p of this.players.values()) {
-            let status = `${p.isAlive ? '✅' : '💀'} **${p.username}** (<@${p.id}>) : **${p.role.name}**`;
+            let status = `${p.isAlive ? '✅' : '💀'} **${p.username}** (<@${p.id}>) : **${p.role?.name || 'Inconnu'}**`;
             if (p.lover) {
                 const lover = this.players.get(p.lover);
                 status += ` 💘 (Amoureux de **${lover?.username || 'Inconnu'}**)`;
             }
             revelation += status + '\n';
         }
-        embed.addFields({ name: '🎭 Révélation des rôles', value: revelation });
+        const safeRevelation = (revelation || 'Aucun joueur.').slice(0, 1020);
+        embed.addFields({ name: '🎭 Révélation des rôles', value: safeRevelation });
 
         return embed;
     }
@@ -1925,9 +1941,14 @@ class Game {
         this.pendingHunter = false;
         this.dayPending = false;
 
-        await this.thread.send('🛑 **La partie a été arrêtée manuellement par un administrateur.**');
+        if (this.thread) {
+            await this.thread.send('🛑 **La partie a été arrêtée manuellement par un administrateur.**').catch(() => {});
+        } else if (this.channel) {
+            await this.channel.send('🛑 **La partie a été arrêtée manuellement.**').catch(() => {});
+        }
 
         // Nettoyage
+        await this.deleteState().catch(() => {});
         this.manager.endGame(this.channel.id);
         this.cleanupThreads(5000);
     }

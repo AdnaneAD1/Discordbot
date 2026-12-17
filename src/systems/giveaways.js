@@ -82,18 +82,6 @@ async function startGiveaway(channel, prize, duration, winnerCount = 1, top10Onl
         ended: false,
     });
 
-    await db.collection('giveaways').doc(message.id).set({
-        messageId: message.id,
-        guildId: channel.guild.id,
-        channelId: channel.id,
-        prize,
-        endsAt,
-        winnerCount,
-        top10Only,
-        participants: [],
-        ended: false,
-    });
-
     // We no longer use individual setTimeouts here as they aren't persistent.
     // The central initGiveaways/periodic check handles this.
 }
@@ -107,14 +95,18 @@ async function initGiveaways(client) {
 
     // Check every 30 seconds
     setInterval(async () => {
-        const now = new Date();
-        const activeGiveaways = await db.collection('giveaways')
-            .where('ended', '==', false)
-            .where('endsAt', '<=', now)
-            .get();
+        try {
+            const now = new Date();
+            const activeGiveaways = await db.collection('giveaways')
+                .where('ended', '==', false)
+                .where('endsAt', '<=', now)
+                .get();
 
-        for (const doc of activeGiveaways.docs) {
-            await endGiveaway(client, doc.id);
+            for (const doc of activeGiveaways.docs) {
+                await endGiveaway(client, doc.id);
+            }
+        } catch (err) {
+            console.error('[Giveaways] Erreur vérification périodique:', err.message);
         }
     }, 30000);
 }
@@ -122,7 +114,9 @@ async function initGiveaways(client) {
 async function endGiveaway(client, messageId) {
     const gRef = db.collection('giveaways').doc(messageId);
     const gDoc = await gRef.get();
-    if (!gDoc.exists || gDoc.data().ended) return;
+    if (!gDoc.exists || gDoc.data().ended) {
+        return interaction.reply({ content: '❌ Ce giveaway est déjà terminé.', flags: [64] });
+    }
 
     const data = gDoc.data();
     const participants = data.participants;
@@ -175,7 +169,9 @@ async function endGiveaway(client, messageId) {
 async function handleEntry(interaction) {
     const gRef = db.collection('giveaways').doc(interaction.message.id);
     const gDoc = await gRef.get();
-    if (!gDoc.exists || gDoc.data().ended) return;
+    if (!gDoc.exists || gDoc.data().ended) {
+        return interaction.reply({ content: '❌ Ce giveaway est déjà terminé.', flags: [64] });
+    }
 
     const data = gDoc.data();
     const participants = data.participants;
@@ -198,13 +194,14 @@ async function handleEntry(interaction) {
         }
     }
 
-    participants.push(interaction.user.id);
-    await gRef.update({ participants });
+    const { FieldValue } = require('firebase-admin/firestore');
+    await gRef.update({ participants: FieldValue.arrayUnion(interaction.user.id) });
+    const newCount = participants.length + 1;
 
     // Mettre à jour l'embed avec le nouveau compte
     try {
         const embed = EmbedBuilder.from(interaction.message.embeds[0]);
-        embed.setFields({ name: '👥 Participants', value: `${participants.length}`, inline: true });
+        embed.setFields({ name: '👥 Participants', value: `${newCount}`, inline: true });
         await interaction.message.edit({ embeds: [embed] });
     } catch (err) {
         console.error('[Giveaway] Erreur mise à jour embed participants:', err);

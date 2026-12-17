@@ -14,7 +14,7 @@ class ImageCooldown {
         const doc = await cooldownRef.get();
 
         if (!doc.exists) {
-            return { allowed: true, remaining: maxImages };
+            return { allowed: true, remaining: maxImages, maxImages };
         }
 
         const data = doc.data();
@@ -31,6 +31,7 @@ class ImageCooldown {
             return {
                 allowed: false,
                 remaining: 0,
+                maxImages,
                 resetIn: hoursLeft
             };
         }

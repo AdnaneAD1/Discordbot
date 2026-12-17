@@ -83,9 +83,9 @@ module.exports = {
 
         collector.on('collect', async i => {
             if (i.customId === 'gallery_prev') {
-                currentIndex--;
+                currentIndex = Math.max(0, currentIndex - 1);
             } else if (i.customId === 'gallery_next') {
-                currentIndex++;
+                currentIndex = Math.min(items.length - 1, currentIndex + 1);
             }
 
             await i.update({

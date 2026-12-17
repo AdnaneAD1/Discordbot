@@ -9,11 +9,15 @@ module.exports = {
         .addUserOption(option => option.setName('user').setDescription('Le membre qui a réussi le défi').setRequired(true))
         .addStringOption(option => option.setName('challenge_id').setDescription('L\'ID du défi (récupérable via la base de données ou configuration)').setRequired(true)),
     async execute(interaction) {
+        await interaction.deferReply({ flags: [64] });
+
         const targetUser = interaction.options.getUser('user');
         const challengeId = interaction.options.getString('challenge_id');
-        const member = await interaction.guild.members.fetch(targetUser.id);
+        const member = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
 
-        await interaction.deferReply({ flags: [64] });
+        if (!member) {
+            return interaction.editReply({ content: '❌ Ce membre est introuvable sur ce serveur.' });
+        }
 
         try {
             const result = await completeChallenge(member, challengeId);

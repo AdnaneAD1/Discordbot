@@ -24,11 +24,16 @@ const SUPPORTED_FONTS = {
 };
 
 // Enregistrement des polices si présentes
+const FONT_FAMILY_ALIASES = {
+    'OpenSans': 'Open Sans',
+    'BebasNeue': 'Bebas Neue'
+};
 if (fs.existsSync(FONTS_DIR)) {
     const files = fs.readdirSync(FONTS_DIR);
     files.forEach(file => {
         if (file.endsWith('.ttf') || file.endsWith('.otf')) {
-            const fontName = path.parse(file).name;
+            const rawName = path.parse(file).name;
+            const fontName = FONT_FAMILY_ALIASES[rawName] || rawName;
             registerFont(path.join(FONTS_DIR, file), { family: fontName });
             console.log(`[WelcomeCard] Police enregistrée : ${fontName}`);
         }

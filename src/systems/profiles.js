@@ -529,6 +529,7 @@ module.exports = {
     removeBadge,
     checkAndAwardBadges,
     getAvailableBackgrounds,
+    hasFeature,
     getBadgeInfo,
     getAllBadges,
     getAllBackgrounds,

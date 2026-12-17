@@ -1,6 +1,66 @@
-const { ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, StringSelectMenuBuilder, EmbedBuilder } = require('discord.js');
+const { ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, StringSelectMenuBuilder, EmbedBuilder, ButtonBuilder } = require('discord.js');
+
+async function handleFeaturedBadges(interaction, guildId, userId) {
+    const { getProfile, getAllBadges } = require('../../systems/profiles');
+    const profile = await getProfile(userId, guildId);
+    const ownedIds = profile.badges || [];
+    const ownedBadges = getAllBadges().filter(b => ownedIds.includes(b.id));
+
+    if (ownedBadges.length === 0) {
+        return interaction.reply({ content: '❌ Tu n\'as encore aucun badge à mettre à la une.', flags: [64] });
+    }
+
+    const featured = profile.featuredBadges || [];
+    const options = ownedBadges.slice(0, 25).map(b => ({
+        label: b.name,
+        value: b.id,
+        description: (b.description || '').slice(0, 100),
+        default: featured.includes(b.id)
+    }));
+
+    const row = new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+            .setCustomId('profile_featured_select')
+            .setPlaceholder('Choisis jusqu\'à 3 badges à la une')
+            .setMinValues(0)
+            .setMaxValues(Math.min(3, options.length))
+            .addOptions(options)
+    );
+
+    return interaction.reply({ content: '🏅 Choisis les badges à afficher à la une sur ton profil :', components: [row], flags: [64] });
+}
+
+async function handleSetPrivacy(interaction, guildId, userId) {
+    const { getProfile } = require('../../systems/profiles');
+    const { getUserSubscription } = require('../../services/subscriptions');
+    const subscription = await getUserSubscription(userId);
+    if (subscription.tier.id === 'free') {
+        return interaction.reply({ content: '⭐ La confidentialité est réservée aux membres **Premium**.', flags: [64] });
+    }
+
+    const profile = await getProfile(userId, guildId);
+    const privacy = profile.privacy || { showStats: true, showRank: true, showXp: true };
+
+    const row = new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+            .setCustomId('profile_privacy_select')
+            .setPlaceholder('Sélectionne ce qui reste visible')
+            .setMinValues(0)
+            .setMaxValues(3)
+            .addOptions([
+                { label: 'Afficher les statistiques', value: 'showStats', default: privacy.showStats !== false },
+                { label: 'Afficher le rang', value: 'showRank', default: privacy.showRank !== false },
+                { label: 'Afficher l\'XP', value: 'showXp', default: privacy.showXp !== false }
+            ])
+    );
+
+    return interaction.reply({ content: '🔒 Configure la visibilité de ton profil :', components: [row], flags: [64] });
+}
 
 async function handleProfileInteraction(interaction) {
+    if (!interaction.guild) {
+        return interaction.reply({ content: '❌ Cette action ne peut être effectuée que dans un serveur.', flags: [64] });
+    }
     const { customId, values } = interaction;
     const { getProfile, updateProfile, getAllBackgrounds, formatBadges, getAllBadges, RARITY_COLORS, checkAndAwardBadges, FEATURES, hasFeature, DEFAULT_BACKGROUNDS } = require('../../systems/profiles');
     const { getUserSubscription } = require('../../services/subscriptions');
@@ -304,7 +364,9 @@ async function handleProfileUnlock(interaction) {
     const { getProfile, updateProfile, FEATURES, DEFAULT_BACKGROUNDS } = require('../../systems/profiles');
     const { Blackjack } = require('../../systems/casino');
 
-    const [, , type, itemId] = customId.split('_'); // profile_unlock_feat_custom_color
+    const parts = customId.split('_'); // profile_unlock_feat_custom_color
+    const type = parts[2];
+    const itemId = parts.slice(3).join('_');
     const isBackground = type === 'bg';
     const item = isBackground ? DEFAULT_BACKGROUNDS[itemId] : FEATURES[itemId];
 

@@ -54,11 +54,11 @@ async function getGameStats(userId, guildId, gameType) {
             return statsDoc.data()[gameType];
         }
 
-        // Retourner les stats par défaut
-        return { ...STATS_SCHEMA[gameType] };
+        // Retourner une copie profonde des stats par défaut
+        return structuredClone(STATS_SCHEMA[gameType]);
     } catch (error) {
         console.error('[GameStats] Erreur récupération:', error);
-        return { ...STATS_SCHEMA[gameType] };
+        return structuredClone(STATS_SCHEMA[gameType]);
     }
 }
 
@@ -206,6 +206,7 @@ async function getLeaderboard(guildId, gameType, sortBy = 'wins', limit = 10) {
             const data = doc.data();
             if (data[gameType]) {
                 stats.push({
+                    userId: doc.id,
                     oderId: doc.id,
                     ...data[gameType]
                 });
@@ -280,7 +281,7 @@ async function resetStats(userId, guildId, gameType) {
             .collection('game_stats').doc(userId);
 
         await statsRef.update({
-            [gameType]: { ...STATS_SCHEMA[gameType] }
+            [gameType]: structuredClone(STATS_SCHEMA[gameType])
         });
 
         return { success: true };

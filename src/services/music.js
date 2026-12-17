@@ -113,12 +113,35 @@ class MusicPlayer {
                 return;
             }
 
+            const serializeTrack = (t) => {
+                if (!t) return null;
+                return {
+                    encoded: t.encoded || null,
+                    info: {
+                        identifier: t.info?.identifier || null,
+                        isSeekable: Boolean(t.info?.isSeekable),
+                        author: t.info?.author || 'Inconnu',
+                        length: t.info?.length || 0,
+                        isStream: Boolean(t.info?.isStream),
+                        position: t.info?.position || 0,
+                        title: t.info?.title || 'Sans titre',
+                        uri: t.info?.uri || null,
+                        sourceName: t.info?.sourceName || null,
+                        artworkUrl: t.info?.artworkUrl || null
+                    },
+                    requester: t.requester ? {
+                        id: t.requester.id || null,
+                        username: t.requester.username || 'Inconnu'
+                    } : null
+                };
+            };
+
             await db.collection('music_active_queues').doc(this.guildId).set({
                 guildId: this.guildId,
                 voiceChannelId: this.voiceChannelId || null,
                 textChannelId: this.textChannel?.id || null,
-                current: this.current || null,
-                queue: this.queue,
+                current: serializeTrack(this.current),
+                queue: this.queue.map(serializeTrack).filter(Boolean),
                 loop: this.loop,
                 volume: this.volume,
                 lastUpdate: new Date()
@@ -194,7 +217,7 @@ const initMusic = (client) => {
         resume: true,
         resumeTimeout: 60,
         reconnectTries: 5,
-        restTimeout: 15000,
+        restTimeout: 15,
         nodeResolver: (nodes) => {
             // Si un nœud est forcé (retry), l'utiliser
             if (forcedNodeName) {
@@ -241,13 +264,13 @@ const initMusic = (client) => {
     });
 
     shoukaku.on('debug', (name, info) => {
-        if (typeof info === 'string' && (info.includes('Voice') || info.includes('voice') || info.includes('Server') || info.includes('Session'))) {
+        if (typeof info === 'string' && !info.includes('Node Status Update') && !info.includes('Server Load') && (info.includes('Voice') || info.includes('Session'))) {
             console.log(`[Shoukaku Debug] [${name}] ${info}`);
         }
     });
 
     shoukaku.on('raw', (name, json) => {
-        if (json.op === 'event' || json.op === 'playerUpdate') return;
+        if (json.op === 'event' || json.op === 'playerUpdate' || json.op === 'stats') return;
         console.log(`[Shoukaku Raw] [${name}] op=${json.op}`);
     });
 
@@ -358,17 +381,11 @@ async function getPlayer(guildId, channelId, shardId) {
                 }
             });
 
-            // Gérer les exceptions de piste (ex: vidéo restreinte ou format audio non supporté)
-            connection.on('exception', async (data) => {
+            // Gérer les exceptions de piste (Lavalink émet toujours TrackEndEvent loadFailed juste après, donc on évite le double-skip)
+            connection.on('exception', (data) => {
                 console.error(`[Music] ❌ TrackException sur ${sGuildId}:`, data.exception?.message || data);
                 if (player.textChannel) {
-                    player.textChannel.send(`⚠️ Erreur de lecture : **${data.exception?.message || 'Erreur audio'}**. Morceau suivant...`).catch(() => {});
-                }
-                const nextTrack = player.nextTrack();
-                if (nextTrack) {
-                    await playTrack(player, nextTrack);
-                } else {
-                    destroyPlayer(sGuildId);
+                    player.textChannel.send(`⚠️ Erreur de lecture : **${data.exception?.message || 'Erreur audio'}**. Passage au morceau suivant...`).catch(() => {});
                 }
             });
 
@@ -583,9 +600,10 @@ async function search(query, requester, platform = 'youtube') {
                 }
 
                 if (tracks.length > 0) {
+                    const safeRequester = requester ? { id: requester.id || null, username: requester.username || 'Inconnu' } : null;
                     const formattedTracks = tracks.map(track => ({
                         ...track,
-                        requester
+                        requester: safeRequester
                     }));
                     return { loadType: result.loadType, tracks: formattedTracks, playlistInfo };
                 }
@@ -684,11 +702,11 @@ async function savePlaylist(guildId, userId, name, tracks) {
             name,
             createdBy: userId,
             tracks: tracks.map(t => ({
-                title: t.info?.title || t.title,
-                uri: t.info?.uri || t.uri,
-                author: t.info?.author || t.author,
-                length: t.info?.length || t.length,
-                artworkUrl: t.info?.artworkUrl || t.thumbnail
+                title: t.info?.title || t.title || 'Sans titre',
+                uri: t.info?.uri || t.uri || null,
+                author: t.info?.author || t.author || 'Inconnu',
+                length: t.info?.length || t.length || 0,
+                artworkUrl: t.info?.artworkUrl || t.thumbnail || null
             })),
             createdAt: new Date(),
             updatedAt: new Date()
@@ -778,7 +796,7 @@ function handleVoteSkip(player, userId, voiceChannel) {
     player.skipVotes.add(userId);
 
     const membersInVoice = voiceChannel.members.filter(m => !m.user.bot).size;
-    const requiredVotes = Math.max(2, Math.ceil(membersInVoice / 2));
+    const requiredVotes = Math.max(1, Math.ceil(membersInVoice / 2));
     const currentVotes = player.skipVotes.size;
 
     if (currentVotes >= requiredVotes) {

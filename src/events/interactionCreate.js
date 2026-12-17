@@ -17,10 +17,24 @@ module.exports = {
                 return;
             }
 
+            // --- Guild-only protection (prevents DM null-guild crashes) ---
+            const dmAllowedCommands = ['help', 'chips', 'daily', 'blackjack', 'roulette', 'buychips', 'info', 'premium', 'shop'];
+            if (!interaction.guild && !dmAllowedCommands.includes(interaction.commandName)) {
+                return interaction.reply({
+                    content: '❌ Cette commande ne peut être utilisée que dans un serveur Discord.',
+                    flags: [64]
+                });
+            }
+
             // --- Music Channel Restriction ---
-            const musicCommands = ['play', 'spotify', 'deezer', 'applemusic', 'pause', 'skip', 'stop', 'back', 'loop', 'queue', 'nowplaying'];
+            const musicCommands = ['play', 'spotify', 'deezer', 'applemusic', 'playlist', 'pause', 'skip', 'stop', 'back', 'loop', 'queue', 'nowplaying'];
             if (musicCommands.includes(interaction.commandName)) {
-                if (!interaction.guild) return;
+                if (!interaction.guild) {
+                    return interaction.reply({
+                        content: '❌ Les commandes de musique doivent être utilisées dans un serveur.',
+                        flags: [64]
+                    });
+                }
                 const configCache = require('../services/configCache');
                 const channelConfig = await configCache.getConfig(interaction.guild.id, 'channels');
                 if (channelConfig) {

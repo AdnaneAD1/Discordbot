@@ -21,6 +21,10 @@ module.exports = {
             return interaction.reply({ content: `❌ Tu n'as pas assez de jetons ! Solde actuel : **${balance}** 🪙`, flags: [64] });
         }
 
+        // Réserver immédiatement la mise pour éviter les doubles paris simultanés
+        await Blackjack.updateBalance(userId, -bet);
+        let paidBet = bet;
+
         // Initialisation du jeu
         const deck = Blackjack.createDeck();
         const playerHand = [deck.pop(), deck.pop()];
@@ -86,22 +90,29 @@ module.exports = {
                 const score = Blackjack.calculateScore(playerHand);
 
                 if (score >= 21) {
+                    await i.deferUpdate().catch(() => {});
                     collector.stop(score > 21 ? 'bust' : 'stand');
                 } else {
                     await i.update({ embeds: [getEmbed()] });
                 }
             } else if (i.customId === 'bj_stand') {
+                await i.deferUpdate().catch(() => {});
                 collector.stop('stand');
             } else if (i.customId === 'bj_double') {
-                // TODO: Gérer le double
+                const currentBal = await Blackjack.getBalance(userId);
+                if (currentBal < bet) {
+                    return i.reply({ content: '❌ Tu n\'as plus assez de jetons pour doubler !', flags: [64] });
+                }
+                await Blackjack.updateBalance(userId, -bet);
+                paidBet += bet;
+                await i.deferUpdate().catch(() => {});
                 collector.stop('double');
             }
         });
 
         collector.on('end', async (collected, reason) => {
-            let finalBet = bet;
+            const finalBet = paidBet;
             if (reason === 'double') {
-                finalBet = bet * 2;
                 playerHand.push(deck.pop());
             }
 
@@ -126,27 +137,26 @@ module.exports = {
                 else if (pScore === dScore) payout = finalBet;
             }
 
-            let profit = payout - finalBet;
+            const netProfit = payout - finalBet;
 
             // --- Cashback logic ---
             let cashback = 0;
-            if (profit < 0) {
+            if (netProfit < 0) {
                 const { getUserSubscription } = require('../../services/subscriptions');
                 const sub = await getUserSubscription(userId);
                 if (sub.tier.id !== 'free') {
-                    cashback = Math.floor(Math.abs(profit) * 0.10); // 10% cashback
+                    cashback = Math.floor(Math.abs(netProfit) * 0.10); // 10% cashback
                 }
             }
 
-            if (cashback > 0) {
-                profit += cashback;
+            const credit = payout + cashback;
+            if (credit > 0) {
+                await Blackjack.updateBalance(userId, credit);
             }
-
-            await Blackjack.updateBalance(userId, profit);
             const newBalance = await Blackjack.getBalance(userId);
 
             const finalEmbed = getEmbed(true);
-            let footerText = `Résultat: ${payout - finalBet >= 0 ? '+' : ''}${payout - finalBet} 🪙`;
+            let footerText = `Résultat: ${netProfit >= 0 ? '+' : ''}${netProfit} 🪙`;
             if (tax > 0) footerText += ` (Taxe: -${tax} 🪙)`;
             if (cashback > 0) footerText += ` (🛡️ Cashback Premium: +${cashback} 🪙)`;
             footerText += ` | Nouveau solde: ${newBalance} 🪙`;
@@ -154,7 +164,7 @@ module.exports = {
             finalEmbed.setFooter({ text: footerText });
 
             if (interaction.replied) {
-                await interaction.editReply({ embeds: [finalEmbed], components: [] });
+                await interaction.editReply({ embeds: [finalEmbed], components: [] }).catch(() => {});
             }
         });
     }

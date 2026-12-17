@@ -7,7 +7,7 @@ module.exports = {
         .setName('giveaway')
         .setDescription('Lance un nouveau giveaway')
         .addStringOption(option => option.setName('prize').setDescription('Le lot à gagner').setRequired(true))
-        .addIntegerOption(option => option.setName('duration').setDescription('La valeur de la durée').setRequired(true))
+        .addIntegerOption(option => option.setName('duration').setDescription('La valeur de la durée').setRequired(true).setMinValue(1))
         .addStringOption(option =>
             option.setName('unit')
                 .setDescription('Unité de temps')
@@ -20,9 +20,10 @@ module.exports = {
                     { name: 'Semaines', value: 'w' },
                     { name: 'Mois', value: 'M' }
                 ))
-        .addIntegerOption(option => option.setName('winners').setDescription('Nombre de gagnants'))
+        .addIntegerOption(option => option.setName('winners').setDescription('Nombre de gagnants').setMinValue(1))
         .addBooleanOption(option => option.setName('top_10').setDescription('Limiter la participation au Top 10 du classement XP'))
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDMPermission(false),
     async execute(interaction) {
         const prize = interaction.options.getString('prize');
         const durationValue = interaction.options.getInteger('duration');

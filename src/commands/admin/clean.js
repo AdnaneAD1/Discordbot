@@ -51,11 +51,11 @@ module.exports = {
                         .setStyle(ButtonStyle.Secondary)
                 );
 
-            const confirmMessage = await interaction.reply({
+            await interaction.reply({
                 embeds: [confirmEmbed],
-                components: [row],
-                fetchReply: true
+                components: [row]
             });
+            const confirmMessage = await interaction.fetchReply();
 
             try {
                 const buttonInteraction = await confirmMessage.awaitMessageComponent({
@@ -95,16 +95,23 @@ module.exports = {
         // Processus de suppression
         let totalDeleted = 0;
         let hasMore = true;
+        let beforeId = undefined;
 
         try {
             while (hasMore && totalDeleted < limite) {
                 const toFetch = Math.min(100, limite - totalDeleted);
-                const messages = await interaction.channel.messages.fetch({ limit: toFetch });
+                const fetchOpts = { limit: toFetch };
+                if (beforeId) fetchOpts.before = beforeId;
+
+                const messages = await interaction.channel.messages.fetch(fetchOpts);
 
                 if (messages.size === 0) {
                     hasMore = false;
                     break;
                 }
+
+                beforeId = messages.last().id;
+                let deletedInBatch = 0;
 
                 // Filtrer les messages de plus de 14 jours (limite Discord)
                 const twoWeeksAgo = Date.now() - (14 * 24 * 60 * 60 * 1000);
@@ -116,6 +123,7 @@ module.exports = {
                     try {
                         const deleted = await interaction.channel.bulkDelete(deletableMessages, true);
                         totalDeleted += deleted.size;
+                        deletedInBatch += deleted.size;
                     } catch (e) {
                         console.error('Erreur bulk delete:', e.message);
                     }
@@ -127,15 +135,16 @@ module.exports = {
                     try {
                         await msg.delete();
                         totalDeleted++;
+                        deletedInBatch++;
                         // Petit délai pour éviter le rate limit
                         await new Promise(r => setTimeout(r, 100));
                     } catch (e) {
-                        // Message déjà supprimé ou autre erreur
+                        // Message déjà supprimé ou protégé
                     }
                 }
 
-                // Si on a récupéré moins de messages que demandé, c'est qu'il n'y en a plus
-                if (messages.size < toFetch) {
+                // Si on a récupéré moins de messages que demandé ou rien n'a pu être supprimé, on s'arrête
+                if (messages.size < toFetch || deletedInBatch === 0) {
                     hasMore = false;
                 }
 

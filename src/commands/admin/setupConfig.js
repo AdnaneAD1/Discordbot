@@ -6,6 +6,7 @@ module.exports = {
         .setName('setupconfig')
         .setDescription('Configure les salons, rôles et paliers d\'XP du serveur')
         .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDMPermission(false)
         .addChannelOption(option => option.setName('welcome_channel').setDescription('Salon pour les messages de bienvenue'))
         .addChannelOption(option => option.setName('rules_channel').setDescription('Salon pour le règlement'))
         .addRoleOption(option => option.setName('unverified_role').setDescription('Rôle pour les nouveaux (non vérifiés)'))
@@ -27,6 +28,11 @@ module.exports = {
         .addIntegerOption(option => option.setName('xp_grand_maitre').setDescription('XP requis pour le grade Grand Maître'))
         .addIntegerOption(option => option.setName('xp_legendaire').setDescription('XP requis pour le grade Légendaire')),
     async execute(interaction) {
+        if (!interaction.guild) {
+            return interaction.reply({ content: '❌ Cette commande ne peut être utilisée que dans un serveur.', flags: [64] });
+        }
+
+        await interaction.deferReply();
         const guildId = interaction.guild.id;
         const guildConfigRef = db.collection('guilds').doc(guildId).collection('config');
 
@@ -58,6 +64,25 @@ module.exports = {
         if (options.welcomeChannel) {
             await guildConfigRef.doc('channels').set({ welcomeChannelId: options.welcomeChannel.id }, { merge: true });
             updates.push(`✅ Bienvenue : <#${options.welcomeChannel.id}>`);
+        }
+
+        if (options.rulesChannel) {
+            await guildConfigRef.doc('channels').set({ rulesChannelId: options.rulesChannel.id }, { merge: true });
+            updates.push(`✅ Règlement : <#${options.rulesChannel.id}>`);
+        }
+
+        if (options.serverName) {
+            await guildConfigRef.doc('general').set({ serverName: options.serverName }, { merge: true });
+            updates.push(`✅ Nom du serveur : **${options.serverName}**`);
+        }
+
+        if (options.color) {
+            if (/^#[0-9A-Fa-f]{6}$/.test(options.color)) {
+                await guildConfigRef.doc('general').set({ color: options.color }, { merge: true });
+                updates.push(`✅ Couleur des embeds : **${options.color}**`);
+            } else {
+                updates.push(`⚠️ Couleur ignorée (format HEX invalide, ex: \`#FF0000\`)`);
+            }
         }
 
         if (options.giveawayChannel) {
@@ -115,7 +140,7 @@ module.exports = {
         // Handle XP Grades customization
         if (options.xpVeteran || options.xpElite || options.xpPro || options.xpMaitre || options.xpGrandMaitre || options.xpLegendaire) {
             const gradesDoc = await guildConfigRef.doc('grades').get();
-            let currentGrades = gradesDoc.exists ? gradesDoc.data().paliers : [
+            let currentGrades = (gradesDoc.exists && Array.isArray(gradesDoc.data().paliers)) ? gradesDoc.data().paliers : [
                 { name: "Recrue", xp: 0 },
                 { name: "Vétéran", xp: 200 },
                 { name: "Élite", xp: 600 },
@@ -125,23 +150,31 @@ module.exports = {
                 { name: "Légendaire", xp: 10000 }
             ];
 
-            if (options.xpVeteran) currentGrades.find(g => g.name === "Vétéran").xp = options.xpVeteran;
-            if (options.xpElite) currentGrades.find(g => g.name === "Élite").xp = options.xpElite;
-            if (options.xpPro) currentGrades.find(g => g.name === "Pro").xp = options.xpPro;
-            if (options.xpMaitre) currentGrades.find(g => g.name === "Maître").xp = options.xpMaitre;
-            if (options.xpGrandMaitre) currentGrades.find(g => g.name === "Grand Maître").xp = options.xpGrandMaitre;
-            if (options.xpLegendaire) currentGrades.find(g => g.name === "Légendaire").xp = options.xpLegendaire;
+            const setGradeXp = (name, xpVal) => {
+                if (xpVal === null || xpVal === undefined) return;
+                const entry = currentGrades.find(g => g.name === name);
+                if (entry) entry.xp = xpVal;
+                else currentGrades.push({ name, xp: xpVal });
+            };
+
+            setGradeXp("Vétéran", options.xpVeteran);
+            setGradeXp("Élite", options.xpElite);
+            setGradeXp("Pro", options.xpPro);
+            setGradeXp("Maître", options.xpMaitre);
+            setGradeXp("Grand Maître", options.xpGrandMaitre);
+            setGradeXp("Légendaire", options.xpLegendaire);
 
             await guildConfigRef.doc('grades').set({ paliers: currentGrades }, { merge: true });
             updates.push(`✅ Paliers d'XP mis à jour`);
         }
 
         if (updates.length === 0) {
-            return interaction.reply({ content: '❌ Aucune option modifiée.', flags: [64] });
+            return interaction.editReply({ content: '❌ Aucune option modifiée.' });
         }
 
         // Invalider le cache pour ce serveur
         const configCache = require('../../services/configCache');
+        configCache.invalidate(interaction.guild.id, 'general');
         configCache.invalidate(interaction.guild.id, 'channels');
         configCache.invalidate(interaction.guild.id, 'werewolf');
         configCache.invalidate(interaction.guild.id, 'tickets');
@@ -154,6 +187,6 @@ module.exports = {
             .setDescription(updates.join('\n'))
             .setTimestamp();
 
-        await interaction.reply({ embeds: [setupEmbed] });
+        await interaction.editReply({ embeds: [setupEmbed] });
     },
 };

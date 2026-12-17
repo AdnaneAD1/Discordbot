@@ -74,12 +74,12 @@ module.exports = {
                     .setEmoji('💎')
             );
 
-            const msg = await interaction.reply({
+            await interaction.reply({
                 content: `⏱️ **Limite quotidienne atteinte (${maxImages}/${maxImages}).**\nVeux-tu dépenser **${PRICE_PER_IMAGE}** jetons pour générer cette image quand même ?`,
                 components: [payRow],
-                fetchReply: true,
                 flags: [64]
             });
+            const msg = await interaction.fetchReply();
 
             try {
                 const confirmation = await msg.awaitMessageComponent({
@@ -94,7 +94,7 @@ module.exports = {
             } catch (e) {
                 return interaction.editReply({ content: '❌ Temps écoulé ou annulé.', components: [] });
             }
-        } else {
+        } else if (!interaction.deferred && !interaction.replied) {
             await interaction.deferReply({ flags: isPrivate ? [64] : [] });
         }
 
@@ -145,7 +145,7 @@ module.exports = {
                 .setDescription(`**Prompt :** ${prompt}`)
                 .addFields(
                     { name: 'Mode', value: 'Génération (Txt2Img)', inline: true },
-                    { name: 'Coût', value: cost > 0 ? `**${cost}** 🪙` : `${maxImages - (cooldownCheck.remaining - 1)}/${maxImages} (Gratuit)`, inline: true },
+                    { name: 'Coût', value: cost > 0 ? `**${cost}** 🪙` : `${Math.max(1, maxImages - cooldownCheck.remaining + 1)}/${maxImages} (Gratuit)`, inline: true },
                     { name: 'Provider', value: result.providerName, inline: true }
                 )
                 .setImage(cloudinaryUrl || 'attachment://generated.png')
@@ -190,7 +190,13 @@ module.exports = {
         } catch (error) {
             console.error('Erreur lors de la génération:', error);
 
-            let errorMessage = '❌ Une erreur est survenue lors de la génération de l\'image.';
+            // Rembourser si l'utilisateur avait payé
+            if (cost > 0) {
+                const { Blackjack } = require('../../systems/casino');
+                await Blackjack.updateBalance(interaction.user.id, cost).catch(() => {});
+            }
+
+            let errorMessage = '❌ Une erreur est survenue lors de la génération de l\'image.' + (cost > 0 ? ` Tes **${cost} 🪙** ont été remboursés.` : '');
 
             if (error.message.includes('401') || error.message.includes('Invalid token')) {
                 errorMessage = '❌ Erreur d\'authentification API. Contactez un administrateur.';

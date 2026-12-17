@@ -4,6 +4,15 @@ const Parser = require('rss-parser');
 const axios = require('axios');
 const parser = new Parser();
 
+const getChannel = async (client, channelId) => {
+    if (!channelId) return null;
+    return client.channels.cache.get(channelId) || await client.channels.fetch(channelId).catch(() => null);
+};
+
+const isValidHttpUrl = (url) => typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+
+const isNumericId = (val) => typeof val === 'string' && /^\d+$/.test(val.trim());
+
 const checkTwitch = async (client, account) => {
     if (!process.env.TWITCH_CLIENT_ID || !process.env.TWITCH_ACCESS_TOKEN) {
         return; // Skip if credentials are missing
@@ -19,7 +28,7 @@ const checkTwitch = async (client, account) => {
 
         const stream = response.data.data[0];
         if (stream && !account.isLive) {
-            const channel = client.channels.cache.get(account.channelId);
+            const channel = await getChannel(client, account.channelId);
             if (channel) {
                 const embed = new EmbedBuilder()
                     .setColor('#6441a5')
@@ -57,7 +66,7 @@ const checkYouTube = async (client, account) => {
         const lastVideo = feed.items[0];
 
         if (lastVideo && lastVideo.id !== account.lastPostId) {
-            const channel = client.channels.cache.get(account.channelId);
+            const channel = await getChannel(client, account.channelId);
             if (channel) {
                 const videoId = lastVideo.id.replace('yt:video:', '');
                 const thumbnailUrl = `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
@@ -141,7 +150,7 @@ const checkTikTok = async (client, account) => {
             isLive = true;
         }
 
-        const nickname = user?.nickname || username;
+        let nickname = user?.nickname || username;
         // Search for title in multiple places
         const liveTitle = liveRoom?.title ||
             getMeta("og:title")?.replace(/ \| TikTok$/, "") ||
@@ -149,11 +158,14 @@ const checkTikTok = async (client, account) => {
             `Live de ${nickname}`;
 
         // Search for cover in multiple places
-        const liveCover = liveRoom?.cover?.url_list?.[0] ||
+        const rawLiveCover = liveRoom?.cover?.url_list?.[0] ||
             liveRoom?.owner?.avatarLarger ||
             getMeta("og:image") ||
             user?.avatarLarger;
-        const userAvatar = user?.avatarLarger || 'https://cdn.pixabay.com/photo/2021/01/30/06/42/tiktok-5962992_1280.png';
+        const liveCover = isValidHttpUrl(rawLiveCover) ? rawLiveCover : null;
+        let userAvatar = isValidHttpUrl(user?.avatarLarger)
+            ? user.avatarLarger
+            : 'https://cdn.pixabay.com/photo/2021/01/30/06/42/tiktok-5962992_1280.png';
         const viewerCount = liveRoom?.viewerCount || 0;
         const startTime = liveRoom?.startTime; // Unix timestamp in seconds
 
@@ -182,7 +194,7 @@ const checkTikTok = async (client, account) => {
                     // Initialize for first time without spamming
                     await db.collection('socials').doc(account.id).update({ isLive: true, lastLiveMessageTime: now });
                 } else {
-                    const channel = client.channels.cache.get(account.channelId);
+                    const channel = await getChannel(client, account.channelId);
                     if (channel) {
                         const embed = new EmbedBuilder()
                             .setColor('#ff0050')
@@ -190,11 +202,12 @@ const checkTikTok = async (client, account) => {
                             .setDescription(liveTitle)
                             .setURL(`https://www.tiktok.com/@${username}/live`)
                             .setThumbnail(userAvatar)
-                            .setImage(liveCover)
                             .addFields(
                                 { name: 'Durée', value: `⏳ \`${durationText}\``, inline: true }
                             )
                             .setTimestamp();
+
+                        if (liveCover) embed.setImage(liveCover);
 
                         const row = new ActionRowBuilder().addComponents(
                             new ButtonBuilder()
@@ -220,7 +233,7 @@ const checkTikTok = async (client, account) => {
             else if (isLive && account.isLive) {
                 const lastTime = account.lastLiveMessageTime || 0;
                 if (now - lastTime > ONE_HOUR) {
-                    const channel = client.channels.cache.get(account.channelId);
+                    const channel = await getChannel(client, account.channelId);
                     if (channel) {
                         const embed = new EmbedBuilder()
                             .setColor('#ff0050')
@@ -228,11 +241,12 @@ const checkTikTok = async (client, account) => {
                             .setDescription(`Rejoignez le stream si ce n'est pas déjà fait !\n\n**${liveTitle}**`)
                             .setURL(`https://www.tiktok.com/@${username}/live`)
                             .setThumbnail(userAvatar)
-                            .setImage(liveCover)
                             .addFields(
                                 { name: 'Durée', value: `⏳ \`${durationText}\``, inline: true }
                             )
                             .setTimestamp();
+
+                        if (liveCover) embed.setImage(liveCover);
 
                         const row = new ActionRowBuilder().addComponents(
                             new ButtonBuilder()
@@ -292,143 +306,164 @@ const checkTikTok = async (client, account) => {
                 console.warn(`[TikTok-Open] Warning: Low HTML length (${embedHtml.length}) for ${username}. Possible block.`);
             }
 
-            let potentialIds = [];
-
-            // 1. Advanced JSON Extraction (The Graal)
-            const findIdsInJson = (obj) => {
-                let ids = [];
-                const search = (current) => {
-                    if (!current || typeof current !== 'object') return;
-
-                    // Specific known paths
-                    if (current.itemModule) {
-                        ids = [...ids, ...Object.keys(current.itemModule)];
-                    }
-                    if (Array.isArray(current.itemList)) {
-                        ids = [...ids, ...current.itemList.map(i => i.id).filter(id => id)];
-                    }
-                    if (Array.isArray(current.items)) {
-                        ids = [...ids, ...current.items.map(i => i.id).filter(id => id)];
-                    }
-
-                    // Recursion for deep structures
-                    for (const key in current) {
-                        if (key !== 'parent' && typeof current[key] === 'object') {
-                            search(current[key]);
-                        }
-                    }
-                };
-                search(obj);
-                return [...new Set(ids)];
-            };
-
-            const sigiData = extractJson(embedHtml, 'SIGI_STATE');
-            const universalData = extractJson(embedHtml, '__UNIVERSAL_DATA_FOR_REHYDRATION__');
-            const frontendData = extractJson(embedHtml, '__FRONTEND_WEB_CONTEXT_ID__');
-
-            if (sigiData) potentialIds = [...potentialIds, ...findIdsInJson(sigiData)];
-            if (universalData) potentialIds = [...potentialIds, ...findIdsInJson(universalData)];
-            if (frontendData) potentialIds = [...potentialIds, ...findIdsInJson(frontendData)];
-
-            // 2. Regex Fallback (Still useful for simple HTML structures)
-            const videoIdMatches = [...embedHtml.matchAll(/\/video\/(\d{19,})/g)];
-            const regexIds = videoIdMatches.map(match => match[1]);
-            potentialIds = [...new Set([...potentialIds, ...regexIds])];
-
-            console.log(`[TikTok-Open] Found ${potentialIds.length} candidate IDs for ${username}`);
-
-            // 3. Deduplicate and Sort Descending (Newest first)
-            const uniqueIds = potentialIds.sort((a, b) => {
-                try {
-                    return BigInt(b) > BigInt(a) ? 1 : -1;
-                } catch { return 0; }
-            });
-
             let latestVideoId = null;
+            let matchedVideoMeta = null;
+            const targetId = username.replace('@', '').toLowerCase();
+            const lastPostBigInt = isNumericId(String(account.lastPostId || '')) ? BigInt(String(account.lastPostId).trim()) : null;
 
-            // Iterate through IDs
-            for (const candidateId of uniqueIds) {
-                if (latestVideoId) break;
+            // 1. Extraction principale via __FRONTITY_CONNECT_STATE__ (structure actuelle de /embed/@username)
+            const frontityData = extractJson(embedHtml, '__FRONTITY_CONNECT_STATE__');
+            if (frontityData?.source?.data) {
+                const entries = Object.values(frontityData.source.data);
+                const creatorEntry = entries.find(e => e && typeof e === 'object' && Array.isArray(e.videoList));
 
-                // Optimization: Skip known videos
-                if (account.lastPostId && BigInt(candidateId) <= BigInt(account.lastPostId)) {
-                    continue;
-                }
-
-                // Check ownership via oEmbed (Strict + Extreme Cache Busting)
-                try {
-                    const oembedUrl = `https://www.tiktok.com/oembed?url=https://www.tiktok.com/@${username}/video/${candidateId}&v=${Date.now()}`;
-                    const oembedRes = await axios.get(oembedUrl, {
-                        headers: {
-                            'User-Agent': randomUserAgents[Math.floor(Math.random() * randomUserAgents.length)],
-                            'Cache-Control': 'no-cache',
-                            'Pragma': 'no-cache'
-                        },
-                        timeout: 5000
-                    });
-
-                    if (oembedRes.data) {
-                        const authorId = oembedRes.data.author_unique_id; // e.g. "tiboinshape"
-                        const targetId = username.replace('@', ''); // e.g. "tiboinshape"
-
-                        if (authorId && authorId.toLowerCase() === targetId.toLowerCase()) {
-                            latestVideoId = candidateId;
-                        } else {
-                            console.log(`[TikTok-Post] Ignored ID ${candidateId}: belongs to ${authorId}, not ${targetId}`);
-                        }
+                if (creatorEntry) {
+                    const ownerUniqueId = creatorEntry.userInfo?.uniqueId?.toLowerCase();
+                    if (creatorEntry.userInfo?.nickname) nickname = creatorEntry.userInfo.nickname;
+                    if (isValidHttpUrl(creatorEntry.userInfo?.avatarThumbUrl) && userAvatar.includes('pixabay.com')) {
+                        userAvatar = creatorEntry.userInfo.avatarThumbUrl;
                     }
-                } catch (e) {
-                    // Critical Logic Change:
-                    // If we found a NEW ID (candidate > lastPostId) but oEmbed verified failed (404/Unknown),
-                    // it might be TOO NEW. 
-                    // Do NOT skip to the next ID (which might be an old "suggestion"). 
-                    // Instead, we 'give up' for this cycle to avoid false positives on old videos.
 
-                    // Only "wait" if it's the very first candidate (the newest).
-                    if (candidateId === uniqueIds[0]) {
-                        console.log(`[TikTok-Post] Newest ID ${candidateId} failed verification (Wait for propagation). Error: ${e.message}`);
-                        break; // Abort search, try again next cycle
-                    } else {
-                        console.error(`[TikTok-Post] Verification failed for ${candidateId}: ${e.message}`);
+                    // Vérifier que la liste appartient bien au créateur ciblé
+                    if (!ownerUniqueId || ownerUniqueId === targetId) {
+                        const validVideos = creatorEntry.videoList
+                            .filter(v => v && isNumericId(String(v.id || '')))
+                            .sort((a, b) => (BigInt(b.id) > BigInt(a.id) ? 1 : BigInt(b.id) < BigInt(a.id) ? -1 : 0));
+
+                        for (const video of validVideos) {
+                            const vidId = String(video.id);
+                            if (lastPostBigInt !== null && BigInt(vidId) <= lastPostBigInt) {
+                                continue;
+                            }
+                            latestVideoId = vidId;
+                            matchedVideoMeta = {
+                                title: video.desc || null,
+                                cover: video.originCoverUrl || video.coverUrl || null
+                            };
+                            break;
+                        }
                     }
                 }
             }
 
+            // 2. Fallback si __FRONTITY_CONNECT_STATE__ n'est pas présent
+            if (!frontityData?.source?.data) {
+                let potentialIds = [];
 
-            if (!latestVideoId) {
-                console.log(`[TikTok-Post] No new valid video IDs found for ${username}`);
-            } else {
+                const findIdsInJson = (obj) => {
+                    let ids = [];
+                    const search = (current) => {
+                        if (!current || typeof current !== 'object') return;
+                        if (current.itemModule) {
+                            ids = [...ids, ...Object.keys(current.itemModule)];
+                        }
+                        if (Array.isArray(current.itemList)) {
+                            ids = [...ids, ...current.itemList.map(i => i.id).filter(Boolean)];
+                        }
+                        if (Array.isArray(current.items)) {
+                            ids = [...ids, ...current.items.map(i => i.id).filter(Boolean)];
+                        }
+                        for (const key in current) {
+                            if (key !== 'parent' && typeof current[key] === 'object') {
+                                search(current[key]);
+                            }
+                        }
+                    };
+                    search(obj);
+                    return [...new Set(ids)];
+                };
+
+                const sigiData = extractJson(embedHtml, 'SIGI_STATE');
+                const universalEmbedData = extractJson(embedHtml, '__UNIVERSAL_DATA_FOR_REHYDRATION__');
+                const frontendData = extractJson(embedHtml, '__FRONTEND_WEB_CONTEXT_ID__');
+
+                if (sigiData) potentialIds = [...potentialIds, ...findIdsInJson(sigiData)];
+                if (universalEmbedData) potentialIds = [...potentialIds, ...findIdsInJson(universalEmbedData)];
+                if (frontendData) potentialIds = [...potentialIds, ...findIdsInJson(frontendData)];
+
+                const videoIdMatches = [...embedHtml.matchAll(/\/video\/(\d{19,})/g)];
+                const regexIds = videoIdMatches.map(match => match[1]);
+
+                const uniqueIds = [...new Set([...potentialIds, ...regexIds])]
+                    .map(id => String(id).trim())
+                    .filter(id => /^\d{15,}$/.test(id))
+                    .sort((a, b) => (BigInt(b) > BigInt(a) ? 1 : BigInt(b) < BigInt(a) ? -1 : 0));
+
+                for (const candidateId of uniqueIds) {
+                    if (latestVideoId) break;
+                    if (lastPostBigInt !== null && BigInt(candidateId) <= lastPostBigInt) continue;
+
+                    try {
+                        const oembedUrl = `https://www.tiktok.com/oembed?url=https://www.tiktok.com/@${username}/video/${candidateId}&v=${Date.now()}`;
+                        const oembedRes = await axios.get(oembedUrl, {
+                            headers: {
+                                'User-Agent': randomUserAgents[Math.floor(Math.random() * randomUserAgents.length)],
+                                'Cache-Control': 'no-cache',
+                                'Pragma': 'no-cache'
+                            },
+                            timeout: 5000
+                        });
+
+                        if (oembedRes.data) {
+                            const authorId = oembedRes.data.author_unique_id?.toLowerCase();
+                            const authorUrl = oembedRes.data.author_url?.toLowerCase() || '';
+                            const matchesOwner =
+                                (authorId && authorId === targetId) ||
+                                authorUrl.includes(`/@${targetId}`);
+
+                            if (matchesOwner) {
+                                latestVideoId = candidateId;
+                                matchedVideoMeta = {
+                                    title: oembedRes.data.title || null,
+                                    cover: oembedRes.data.thumbnail_url || null
+                                };
+                            }
+                        }
+                    } catch (e) {
+                        if (candidateId === uniqueIds[0]) {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (latestVideoId) {
                 if (!account.lastPostId) {
                     console.log(`[TikTok-Post] Initializing lastPostId for ${username}: ${latestVideoId}`);
                     await db.collection('socials').doc(account.id).update({ lastPostId: latestVideoId });
                 } else {
                     console.log(`[TikTok-Post] NEW REAL POST DETECTED for ${username}: ${latestVideoId}`);
 
-                    // Fetch metadata (we know it works and is valid now)
-                    let videoCover = null;
-                    let videoTitle = "Nouvelle vidéo disponible !";
+                    let videoCover = isValidHttpUrl(matchedVideoMeta?.cover) ? matchedVideoMeta.cover : null;
+                    let videoTitle = (matchedVideoMeta?.title && matchedVideoMeta.title.trim()) || "Nouvelle vidéo disponible !";
 
-                    try {
-                        const oembedUrl = `https://www.tiktok.com/oembed?url=https://www.tiktok.com/@${username}/video/${latestVideoId}&v=${Date.now()}`;
-                        const oembedRes = await axios.get(oembedUrl, {
-                            headers: {
-                                'User-Agent': randomUserAgents[Math.floor(Math.random() * randomUserAgents.length)],
-                                'Cache-Control': 'no-cache'
-                            },
-                            timeout: 5000
-                        });
-                        if (oembedRes.data) {
-                            videoCover = oembedRes.data.thumbnail_url;
-                            videoTitle = oembedRes.data.title || videoTitle;
+                    if (!videoCover || videoTitle === "Nouvelle vidéo disponible !") {
+                        try {
+                            const oembedUrl = `https://www.tiktok.com/oembed?url=https://www.tiktok.com/@${username}/video/${latestVideoId}&v=${Date.now()}`;
+                            const oembedRes = await axios.get(oembedUrl, {
+                                headers: {
+                                    'User-Agent': randomUserAgents[Math.floor(Math.random() * randomUserAgents.length)],
+                                    'Cache-Control': 'no-cache'
+                                },
+                                timeout: 5000
+                            });
+                            if (oembedRes.data) {
+                                if (!videoCover && isValidHttpUrl(oembedRes.data.thumbnail_url)) {
+                                    videoCover = oembedRes.data.thumbnail_url;
+                                }
+                                if (videoTitle === "Nouvelle vidéo disponible !" && oembedRes.data.title) {
+                                    videoTitle = oembedRes.data.title;
+                                }
+                            }
+                        } catch (e) {
+                            // Fallback below
                         }
-                    } catch (e) {
-                        // Fallback provided below
                     }
 
                     // Fallback for cover
                     if (!videoCover) {
                         const coverMatch = embedHtml.match(new RegExp(`/video/${latestVideoId}[^>]*>.*?<img[^>]*src="([^"]+)"`));
-                        if (coverMatch && !coverMatch[1].includes('playButton') && !coverMatch[1].includes('tiktok_web_login_static')) {
+                        if (coverMatch && isValidHttpUrl(coverMatch[1]) && !coverMatch[1].includes('playButton') && !coverMatch[1].includes('tiktok_web_login_static')) {
                             videoCover = coverMatch[1];
                         }
                     }
@@ -436,18 +471,18 @@ const checkTikTok = async (client, account) => {
                     // Fallback ULTIME : Utiliser l'avatar si pas de couverture
                     if (!videoCover) videoCover = userAvatar;
 
-                    const channel = client.channels.cache.get(account.channelId);
+                    const channel = await getChannel(client, account.channelId);
                     if (channel) {
                         const embed = new EmbedBuilder()
                             .setColor('#ff0050')
                             .setTitle(`🎬 ${nickname} a posté une nouvelle vidéo sur TikTok !`)
-                            .setDescription(videoTitle)
+                            .setDescription(videoTitle.slice(0, 4096))
                             .setURL(`https://www.tiktok.com/@${username}/video/${latestVideoId}`)
                             .setThumbnail(userAvatar)
                             .setFooter({ text: 'TikTok', iconURL: 'https://cdn.pixabay.com/photo/2021/01/30/06/42/tiktok-5962992_1280.png' })
                             .setTimestamp();
 
-                        if (videoCover) embed.setImage(videoCover);
+                        if (isValidHttpUrl(videoCover)) embed.setImage(videoCover);
 
                         const row = new ActionRowBuilder().addComponents(
                             new ButtonBuilder()
@@ -464,7 +499,7 @@ const checkTikTok = async (client, account) => {
 
                         await db.collection('socials').doc(account.id).update({
                             lastPostId: latestVideoId,
-                            userAvatar: userAvatar // Keep avatar fresh
+                            userAvatar: userAvatar
                         });
                         console.log(`[TikTok-Post] Notification sent and DB updated for ${username}`);
                     }

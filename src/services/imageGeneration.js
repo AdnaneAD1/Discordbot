@@ -187,11 +187,12 @@ async function generateWithHuggingFace(prompt, options = {}) {
                 const errorData = await response.json();
                 errorMsg = errorData.error || errorMsg;
 
-                // Si le modèle est en cours de chargement, attendre et réessayer
-                if (response.status === 503 && errorData.estimated_time) {
-                    console.log(`[HuggingFace] Modèle en chargement, attente ${errorData.estimated_time}s...`);
+                // Si le modèle est en cours de chargement, attendre et réessayer (max 2 retries)
+                const retryCount = options._retryCount || 0;
+                if (response.status === 503 && errorData.estimated_time && retryCount < 2) {
+                    console.log(`[HuggingFace] Modèle en chargement, attente ${errorData.estimated_time}s (tentative ${retryCount + 1}/2)...`);
                     await new Promise(r => setTimeout(r, Math.min(errorData.estimated_time * 1000, 30000)));
-                    return generateWithHuggingFace(prompt, options);
+                    return generateWithHuggingFace(prompt, { ...options, _retryCount: retryCount + 1 });
                 }
             } catch (e) { }
             throw new Error(errorMsg);

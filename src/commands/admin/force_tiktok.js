@@ -7,6 +7,7 @@ module.exports = {
         .setName('force_tiktok')
         .setDescription('Force l\'envoi d\'une notification TikTok pour une vidéo spécifique (bypass cache)')
         .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDMPermission(false)
         .addStringOption(option =>
             option.setName('url')
                 .setDescription('Le lien de la vidéo TikTok (ex: https://www.tiktok.com/@user/video/...)')
@@ -32,9 +33,8 @@ module.exports = {
         const videoId = match[2];
 
         try {
-            // 2. Trouver la config sociale pour ce username en base
-            // Le username en base peut avoir @ ou pas
-            const socialsRef = db.collection('socials');
+            // 2. Trouver la config sociale pour ce username en base (filtrée par serveur)
+            const socialsRef = db.collection('socials').where('guildId', '==', interaction.guild.id);
             const q1 = await socialsRef.where('username', '==', `@${username}`).get();
             const q2 = await socialsRef.where('username', '==', username).get();
 
@@ -130,7 +130,8 @@ module.exports = {
             if (!videoCover) videoCover = userAvatar;
 
             // 4. Envoyer la notification sur Discord
-            const channel = interaction.client.channels.cache.get(account.channelId);
+            const channel = interaction.client.channels.cache.get(account.channelId) ||
+                await interaction.client.channels.fetch(account.channelId).catch(() => null);
             if (!channel) {
                 return interaction.editReply(`❌ Le salon de notification configuré (${account.channelId}) est introuvable.`);
             }

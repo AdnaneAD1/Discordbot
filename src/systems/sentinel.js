@@ -15,13 +15,16 @@ async function checkToxicity(message) {
 
     try {
         const hfToken = process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY;
+        if (!hfToken) return;
+
         const response = await axios.post(
             HUGGING_FACE_API,
             { inputs: message.content },
-            { headers: { Authorization: `Bearer ${hfToken}`, "Content-Type": "application/json" } }
+            { headers: { Authorization: `Bearer ${hfToken}`, "Content-Type": "application/json" }, timeout: 10000 }
         );
 
-        const results = response.data[0];
+        const results = Array.isArray(response.data?.[0]) ? response.data[0] : (Array.isArray(response.data) ? response.data : null);
+        if (!results) return;
         // Toxic-BERT renvoie des scores pour 'toxic', 'severe_toxic', 'obscene', 'threat', 'insult', 'identity_hate'
         const toxicScore = results.find(r => r.label === 'toxic')?.score || 0;
 

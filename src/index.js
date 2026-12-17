@@ -27,7 +27,6 @@ const WerewolfManager = require('./systems/werewolf/index');
 client.commands = new Collection();
 client.shoukaku = initMusic(client);
 client.werewolf = new WerewolfManager(client);
-initNotifications(client);
 
 // Load Commands
 const foldersPath = path.join(__dirname, 'commands');
@@ -75,6 +74,7 @@ client.once(Events.ClientReady, () => {
     cleanupExpiredChallenges(client);
     initGiveaways(client);
     client.werewolf.initGames();
+    initNotifications(client);
 
     // Restauration des files d'attente musicales après connexion Lavalink
     setTimeout(() => {

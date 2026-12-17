@@ -44,102 +44,121 @@ module.exports = {
             new ButtonBuilder().setCustomId('c4_refuse').setLabel('REFUSER').setStyle(ButtonStyle.Danger)
         );
 
-        const msg = await interaction.reply({ content: `${opponent}`, embeds: [confirmEmbed], components: [confirmRow] });
+        await interaction.reply({ content: `${opponent}`, embeds: [confirmEmbed], components: [confirmRow] });
+        const msg = await interaction.fetchReply();
 
+        let confirmation;
         try {
-            const confirmation = await msg.awaitMessageComponent({
+            confirmation = await msg.awaitMessageComponent({
                 filter: i => i.user.id === opponent.id,
                 time: 30000
             });
-
-            if (confirmation.customId === 'c4_refuse') {
-                return confirmation.update({ content: '❌ Défi refusé.', embeds: [], components: [] });
-            }
-
-            // Démarrage du jeu
-            if (wager > 0) {
-                // Verrouillage des mises (on retire aux deux)
-                await Blackjack.updateBalance(challenger.id, -wager);
-                await Blackjack.updateBalance(opponent.id, -wager);
-            }
-
-            const game = new Connect4(challenger, opponent, wager);
-
-            const getGameEmbed = () => new EmbedBuilder()
-                .setTitle(wager > 0 ? `🔴 VS 🟡 (Enjeu: ${wager * 2} 🪙)` : '🔴 VS 🟡 (Amical)')
-                .setDescription(game.getBoardString())
-                .setFooter({ text: `Tour de : ${game.turn === challenger.id ? challenger.username : opponent.username}` })
-                .setColor(game.turn === challenger.id ? '#e74c3c' : '#f1c40f');
-
-            // Création des boutons (1-7)
-            const getRows = () => {
-                const row1 = new ActionRowBuilder();
-                const row2 = new ActionRowBuilder();
-                for (let i = 0; i < 7; i++) {
-                    const btn = new ButtonBuilder()
-                        .setCustomId(`c4_col_${i}`)
-                        .setLabel(`${i + 1}`)
-                        .setStyle(ButtonStyle.Secondary)
-                        .setDisabled(game.board[0][i] !== null || game.winner !== null); // Désactivé si colonne pleine ou win
-
-                    if (i < 4) row1.addComponents(btn);
-                    else row2.addComponents(btn);
-                }
-                return [row1, row2];
-            };
-
-            await confirmation.update({ embeds: [getGameEmbed()], components: getRows() });
-
-            const collector = msg.createMessageComponentCollector({
-                time: 300000 // 5 minutes max
-            });
-
-            collector.on('collect', async i => {
-                if (![challenger.id, opponent.id].includes(i.user.id)) {
-                    return i.reply({ content: "Ce n'est pas ta partie !", flags: [64] });
-                }
-
-                const colIndex = parseInt(i.customId.split('_')[2]);
-                const move = game.playMove(i.user.id, colIndex);
-
-                if (!move.success) {
-                    return i.reply({ content: `❌ ${move.error}`, flags: [64] });
-                }
-
-                if (game.winner || game.isDraw) {
-                    collector.stop();
-                    let finalEmbed = getGameEmbed();
-
-                    if (game.winner) {
-                        const winnerUser = game.winner === challenger.id ? challenger : opponent;
-                        finalEmbed.setTitle(`🏆 VICTOIRE DE ${winnerUser.username.toUpperCase()} !`)
-                            .setColor('#2ecc71')
-                            .setFooter({ text: 'Partie terminée.' });
-
-                        if (wager > 0) {
-                            const totalPot = wager * 2;
-                            const tax = Math.floor(totalPot * 0.05);
-                            const winAmount = totalPot - tax;
-                            await Blackjack.updateBalance(game.winner, winAmount);
-                            finalEmbed.setDescription(game.getBoardString() + `\n\n💰 **+${winAmount} 🪙** pour le vainqueur !`);
-                        }
-                    } else {
-                        finalEmbed.setTitle('🤝 MATCH NUL !').setColor('#95a5a6');
-                        if (wager > 0) {
-                            // Remboursement
-                            await Blackjack.updateBalance(challenger.id, wager);
-                            await Blackjack.updateBalance(opponent.id, wager);
-                        }
-                    }
-
-                    await i.update({ embeds: [finalEmbed], components: [] });
-                } else {
-                    await i.update({ embeds: [getGameEmbed()], components: getRows() });
-                }
-            });
-
         } catch (e) {
-            await interaction.editReply({ content: '⏱️ Temps écoulé pour accepter le défi.', components: [] });
+            return interaction.editReply({ content: '⏱️ Temps écoulé pour accepter le défi.', embeds: [], components: [] });
         }
+
+        if (confirmation.customId === 'c4_refuse') {
+            return confirmation.update({ content: '❌ Défi refusé.', embeds: [], components: [] });
+        }
+
+        // Démarrage du jeu (re-vérifier les soldes avant de prélever)
+        if (wager > 0) {
+            const bal1 = await Blackjack.getBalance(challenger.id);
+            const bal2 = await Blackjack.getBalance(opponent.id);
+            if (bal1 < wager || bal2 < wager) {
+                return confirmation.update({ content: '❌ Un des joueurs n\'a plus assez de jetons pour honorer la mise.', embeds: [], components: [] });
+            }
+            await Blackjack.updateBalance(challenger.id, -wager);
+            await Blackjack.updateBalance(opponent.id, -wager);
+        }
+
+        const game = new Connect4(challenger, opponent, wager);
+        let settled = false;
+
+        const getGameEmbed = () => new EmbedBuilder()
+            .setTitle(wager > 0 ? `🔴 VS 🟡 (Enjeu: ${wager * 2} 🪙)` : '🔴 VS 🟡 (Amical)')
+            .setDescription(game.getBoardString())
+            .setFooter({ text: `Tour de : ${game.turn === challenger.id ? challenger.username : opponent.username}` })
+            .setColor(game.turn === challenger.id ? '#e74c3c' : '#f1c40f');
+
+        // Création des boutons (1-7)
+        const getRows = (forceDisable = false) => {
+            const row1 = new ActionRowBuilder();
+            const row2 = new ActionRowBuilder();
+            for (let i = 0; i < 7; i++) {
+                const btn = new ButtonBuilder()
+                    .setCustomId(`c4_col_${i}`)
+                    .setLabel(`${i + 1}`)
+                    .setStyle(ButtonStyle.Secondary)
+                    .setDisabled(forceDisable || game.board[0][i] !== null || game.winner !== null);
+
+                if (i < 4) row1.addComponents(btn);
+                else row2.addComponents(btn);
+            }
+            return [row1, row2];
+        };
+
+        await confirmation.update({ embeds: [getGameEmbed()], components: getRows() });
+
+        const collector = msg.createMessageComponentCollector({
+            time: 300000 // 5 minutes max
+        });
+
+        collector.on('collect', async i => {
+            if (![challenger.id, opponent.id].includes(i.user.id)) {
+                return i.reply({ content: "Ce n'est pas ta partie !", flags: [64] });
+            }
+
+            const colIndex = parseInt(i.customId.split('_')[2]);
+            const move = game.playMove(i.user.id, colIndex);
+
+            if (!move.success) {
+                return i.reply({ content: `❌ ${move.error}`, flags: [64] });
+            }
+
+            if (game.winner || game.isDraw) {
+                settled = true;
+                collector.stop('finished');
+                let finalEmbed = getGameEmbed();
+
+                if (game.winner) {
+                    const winnerUser = game.winner === challenger.id ? challenger : opponent;
+                    finalEmbed.setTitle(`🏆 VICTOIRE DE ${winnerUser.username.toUpperCase()} !`)
+                        .setColor('#2ecc71')
+                        .setFooter({ text: 'Partie terminée.' });
+
+                    if (wager > 0) {
+                        const totalPot = wager * 2;
+                        const tax = Math.floor(totalPot * 0.05);
+                        const winAmount = totalPot - tax;
+                        await Blackjack.updateBalance(game.winner, winAmount);
+                        finalEmbed.setDescription(game.getBoardString() + `\n\n💰 **+${winAmount} 🪙** pour le vainqueur !`);
+                    }
+                } else {
+                    finalEmbed.setTitle('🤝 MATCH NUL !').setColor('#95a5a6');
+                    if (wager > 0) {
+                        await Blackjack.updateBalance(challenger.id, wager);
+                        await Blackjack.updateBalance(opponent.id, wager);
+                    }
+                }
+
+                await i.update({ embeds: [finalEmbed], components: [] });
+            } else {
+                await i.update({ embeds: [getGameEmbed()], components: getRows() });
+            }
+        });
+
+        collector.on('end', async () => {
+            if (!settled) {
+                if (wager > 0) {
+                    await Blackjack.updateBalance(challenger.id, wager).catch(() => {});
+                    await Blackjack.updateBalance(opponent.id, wager).catch(() => {});
+                }
+                await interaction.editReply({
+                    content: wager > 0 ? '⏱️ Partie expirée. Les mises ont été remboursées.' : '⏱️ Partie expirée.',
+                    components: getRows(true)
+                }).catch(() => {});
+            }
+        });
     },
 };

@@ -27,8 +27,9 @@ module.exports = {
         }
 
         const bonus = 500;
+        const currentChips = doc.exists ? (doc.data().casinoChips ?? 1000) : 1000;
         await userRef.set({
-            casinoChips: (doc.exists ? (doc.data().casinoChips || 1000) : 1000) + bonus,
+            casinoChips: currentChips + bonus,
             lastDaily: now
         }, { merge: true });
 

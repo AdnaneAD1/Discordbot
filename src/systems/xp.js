@@ -19,16 +19,17 @@ const DEFAULT_CODM_GRADES = [
 ];
 
 async function addXP(member, amount, source = 'message') {
-    if (member.user.bot || !member.guild) return;
+    if (!member || !member.user || member.user.bot || !member.guild) return;
 
-    // Check cooldown for message XP
+    // Check cooldown for message XP (per guild + user)
     if (source === 'message') {
-        const lastTimestamp = xpCooldowns.get(member.id);
+        const cooldownKey = `${member.guild.id}-${member.id}`;
+        const lastTimestamp = xpCooldowns.get(cooldownKey);
         const now = Date.now();
         if (lastTimestamp && (now - lastTimestamp) < COOLDOWN_TIME) {
             return;
         }
-        xpCooldowns.set(member.id, now);
+        xpCooldowns.set(cooldownKey, now);
     }
 
     // Add to buffer
@@ -53,88 +54,111 @@ function getBufferedXP(guildId, userId) {
 }
 
 async function flushXPBuffer() {
+    // Nettoyer les cooldowns expirés pour éviter les fuites mémoire
+    const now = Date.now();
+    for (const [k, ts] of xpCooldowns.entries()) {
+        if (now - ts >= COOLDOWN_TIME) xpCooldowns.delete(k);
+    }
+
     if (xpBuffer.size === 0) return;
 
-    const entries = Array.from(xpBuffer.entries());
+    const allEntries = Array.from(xpBuffer.entries());
     xpBuffer.clear();
 
-    console.log(`[XP Buffering] Flushing ${entries.length} buffered XP updates...`);
+    console.log(`[XP Buffering] Flushing ${allEntries.length} buffered XP updates...`);
 
-    const docRefs = entries.map(([key]) => {
-        const [guildId, userId] = key.split('-');
-        return db.collection('guilds').doc(guildId).collection('users').doc(userId);
-    });
-
-    try {
-        const docs = docRefs.length > 0 ? await db.getAll(...docRefs) : [];
-        const batch = db.batch();
-
-        for (let i = 0; i < entries.length; i++) {
-            const [key, bufferedData] = entries[i];
+    // Découper en lots de 150 utilisateurs max pour respecter la limite de 500 opérations par batch Firestore
+    const CHUNK_SIZE = 150;
+    for (let start = 0; start < allEntries.length; start += CHUNK_SIZE) {
+        const entries = allEntries.slice(start, start + CHUNK_SIZE);
+        const docRefs = entries.map(([key]) => {
             const [guildId, userId] = key.split('-');
-            const userDoc = docs[i];
-            const member = bufferedData.member;
+            return db.collection('guilds').doc(guildId).collection('users').doc(userId);
+        });
 
-            let codmGrades = gradesCache.get(guildId);
-            if (!codmGrades) {
-                const gradesDoc = await db.collection('guilds').doc(guildId).collection('config').doc('grades').get();
-                codmGrades = gradesDoc.exists ? gradesDoc.data().paliers : DEFAULT_CODM_GRADES;
-                gradesCache.set(guildId, codmGrades);
-                setTimeout(() => gradesCache.delete(guildId), 5 * 60 * 1000);
-            }
+        try {
+            const docs = docRefs.length > 0 ? await db.getAll(...docRefs) : [];
+            const batch = db.batch();
 
-            let userData = userDoc && userDoc.exists ? userDoc.data() : { xp: 0, level: codmGrades[0].name };
-            const oldXp = userData.xp || 0;
-            const newXp = oldXp + bufferedData.amount;
+            for (let i = 0; i < entries.length; i++) {
+                const [key, bufferedData] = entries[i];
+                const [guildId, userId] = key.split('-');
+                const userDoc = docs[i];
+                const member = bufferedData.member;
 
-            let newGrade = codmGrades[0].name;
-            for (const grade of codmGrades) {
-                if (newXp >= grade.xp) {
-                    newGrade = grade.name;
-                } else {
-                    break;
+                let codmGrades = gradesCache.get(guildId);
+                if (!codmGrades) {
+                    const gradesDoc = await db.collection('guilds').doc(guildId).collection('config').doc('grades').get();
+                    const paliers = gradesDoc.exists ? gradesDoc.data().paliers : null;
+                    codmGrades = (Array.isArray(paliers) && paliers.length > 0) ? paliers : DEFAULT_CODM_GRADES;
+                    gradesCache.set(guildId, codmGrades);
+                    setTimeout(() => gradesCache.delete(guildId), 5 * 60 * 1000);
+                }
+
+                let userData = userDoc && userDoc.exists ? userDoc.data() : { xp: 0, level: codmGrades[0].name };
+                const oldXp = userData.xp || 0;
+                const newXp = oldXp + bufferedData.amount;
+
+                let newGrade = codmGrades[0].name;
+                for (const grade of codmGrades) {
+                    if (newXp >= grade.xp) {
+                        newGrade = grade.name;
+                    } else {
+                        break;
+                    }
+                }
+
+                const userRef = db.collection('guilds').doc(guildId).collection('users').doc(userId);
+                batch.set(userRef, {
+                    username: member.user.username,
+                    xp: newXp,
+                    level: newGrade,
+                    lastActive: new Date(),
+                }, { merge: true });
+
+                for (const [source, amount] of Object.entries(bufferedData.sources)) {
+                    const logRef = db.collection('guilds').doc(guildId).collection('xp_logs').doc();
+                    batch.set(logRef, {
+                        userId: member.id,
+                        username: member.user.username,
+                        amount,
+                        source,
+                        createdAt: new Date(),
+                    });
+                }
+
+                if (newGrade !== userData.level) {
+                    updateGradeRoles(member, newGrade, codmGrades).catch(console.error);
+
+                    db.collection('guilds').doc(guildId).collection('config').doc('channels').get().then(channelConfig => {
+                        if (channelConfig.exists && channelConfig.data().rankUpChannelId) {
+                            const channel = member.guild.channels.cache.get(channelConfig.data().rankUpChannelId);
+                            if (channel) {
+                                const gradeObj = codmGrades.find(g => g.name === newGrade);
+                                const gradeEmoji = gradeObj?.emoji || '🎖️';
+                                channel.send(`${gradeEmoji} Félicitations ${member} ! Tu viens de monter en grade : **${newGrade}** ! 🚀`).catch(() => {});
+                            }
+                        }
+                    }).catch(console.error);
                 }
             }
 
-            const userRef = db.collection('guilds').doc(guildId).collection('users').doc(userId);
-            batch.set(userRef, {
-                username: member.user.username,
-                xp: newXp,
-                level: newGrade,
-                lastActive: new Date(),
-            }, { merge: true });
-
-            for (const [source, amount] of Object.entries(bufferedData.sources)) {
-                const logRef = db.collection('guilds').doc(guildId).collection('xp_logs').doc();
-                batch.set(logRef, {
-                    userId: member.id,
-                    username: member.user.username,
-                    amount,
-                    source,
-                    createdAt: new Date(),
-                });
-            }
-
-            if (newGrade !== userData.level) {
-                updateGradeRoles(member, newGrade, codmGrades).catch(console.error);
-
-                db.collection('guilds').doc(guildId).collection('config').doc('channels').get().then(channelConfig => {
-                    if (channelConfig.exists && channelConfig.data().rankUpChannelId) {
-                        const channel = member.guild.channels.cache.get(channelConfig.data().rankUpChannelId);
-                        if (channel) {
-                            const gradeObj = codmGrades.find(g => g.name === newGrade);
-                            const gradeEmoji = gradeObj?.emoji || '🎖️';
-                            channel.send(`${gradeEmoji} Félicitations ${member} ! Tu viens de monter en grade : **${newGrade}** ! 🚀`).catch(() => {});
-                        }
+            await batch.commit();
+            console.log(`[XP Buffering] Batch commit complete for ${entries.length} users.`);
+        } catch (err) {
+            console.error("[XP Buffering] Error during flush, re-queueing failed entries:", err);
+            for (const [key, data] of entries) {
+                const existing = xpBuffer.get(key);
+                if (existing) {
+                    existing.amount += data.amount;
+                    for (const [s, a] of Object.entries(data.sources)) {
+                        existing.sources[s] = (existing.sources[s] || 0) + a;
                     }
-                }).catch(console.error);
+                } else {
+                    xpBuffer.set(key, data);
+                }
             }
         }
-
-        await batch.commit();
-        console.log(`[XP Buffering] Batch commit complete for ${entries.length} users.`);
-    } catch (err) {
-        console.error("[XP Buffering] Error during flush:", err);
     }
 }
 

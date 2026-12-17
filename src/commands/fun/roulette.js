@@ -57,36 +57,40 @@ module.exports = {
 
         // Petit délai pour le suspens (3s)
         setTimeout(async () => {
-            // 4. Résultat
-            const resultNumber = Roulette.spin();
-            const resultColor = Roulette.getColor(resultNumber);
-            const resultEmoji = Roulette.getEmoji(resultNumber);
+            try {
+                // 4. Résultat
+                const resultNumber = Roulette.spin();
+                const resultColor = Roulette.getColor(resultNumber);
+                const resultEmoji = Roulette.getEmoji(resultNumber);
 
-            const multiplier = Roulette.calculatePayout(betType, betValue, resultNumber);
-            const payout = bet * multiplier;
-            const profit = payout - bet; // Si perdu, profit = -bet (déjà prélevé)
+                const multiplier = Roulette.calculatePayout(betType, betValue, resultNumber);
+                const payout = bet * multiplier;
+                const profit = payout - bet; // Si perdu, profit = -bet (déjà prélevé)
 
-            // Si gagné, on rend la mise + le gain (payout)
-            if (multiplier > 0) {
-                await Blackjack.updateBalance(userId, payout);
+                // Si gagné, on rend la mise + le gain (payout)
+                if (multiplier > 0) {
+                    await Blackjack.updateBalance(userId, payout);
+                }
+
+                const newBalance = await Blackjack.getBalance(userId);
+
+                const resultEmbed = new EmbedBuilder()
+                    .setTitle(`🎰 RÉSULTAT : ${resultEmoji} ${resultNumber} ${resultColor.toUpperCase()}`)
+                    .setColor(multiplier > 0 ? '#00b894' : '#d63031')
+                    .setThumbnail(multiplier > 0 ? 'https://cdn-icons-png.flaticon.com/512/7508/7508614.png' : 'https://cdn-icons-png.flaticon.com/512/10080/10080336.png')
+                    .setDescription(`La bille s'est arrêtée sur le **${resultNumber}** (${resultEmoji}).`)
+                    .addFields(
+                        { name: '✨ Ton Pari', value: `**${rawBetValue.toUpperCase()}**`, inline: true },
+                        { name: multiplier > 0 ? '💰 Profit' : '💸 Perte', value: multiplier > 0 ? `**+${profit}** 🪙 (x${multiplier})` : `**-${bet}** 🪙`, inline: true },
+                        { name: '👛 Nouveau Solde', value: `**${newBalance}** 🪙`, inline: true }
+                    )
+                    .setFooter({ text: 'Casino • Bonne chance pour la prochaine !' });
+
+                await interaction.editReply({ embeds: [resultEmbed] });
+            } catch (err) {
+                console.error('[Roulette] Erreur pendant le tirage:', err);
+                await interaction.editReply({ content: '❌ Une erreur est survenue lors du tirage de la roulette.', embeds: [] }).catch(() => {});
             }
-
-            const newBalance = await Blackjack.getBalance(userId);
-
-            const resultEmbed = new EmbedBuilder()
-                .setTitle(`🎰 RÉSULTAT : ${resultEmoji} ${resultNumber} ${resultColor.toUpperCase()}`)
-                .setColor(multiplier > 0 ? '#00b894' : '#d63031')
-                .setThumbnail(multiplier > 0 ? 'https://cdn-icons-png.flaticon.com/512/7508/7508614.png' : 'https://cdn-icons-png.flaticon.com/512/10080/10080336.png')
-                .setDescription(`La bille s'est arrêtée sur le **${resultNumber}** (${resultEmoji}).`)
-                .addFields(
-                    { name: '✨ Ton Pari', value: `**${rawBetValue.toUpperCase()}**`, inline: true },
-                    { name: multiplier > 0 ? '💰 Profit' : '💸 Perte', value: multiplier > 0 ? `**+${profit}** 🪙 (x${multiplier})` : `**-${bet}** 🪙`, inline: true },
-                    { name: '👛 Nouveau Solde', value: `**${newBalance}** 🪙`, inline: true }
-                )
-                .setFooter({ text: 'Casino • Bonne chance pour la prochaine !' });
-
-            await interaction.editReply({ embeds: [resultEmbed] });
-
         }, 3500);
     },
 };

@@ -83,10 +83,11 @@ async function checkMessage(message) {
 
     const guildId = message.guild.id;
     // Récupérer la configuration de modération via le cache
-    const modConfig = await configCache.getConfig(guildId, 'moderation') || {
-        forbiddenWords: [],
-        antiLinks: true,
-        antiSpam: true
+    const rawModConfig = await configCache.getConfig(guildId, 'moderation') || {};
+    const modConfig = {
+        forbiddenWords: Array.isArray(rawModConfig.forbiddenWords) ? rawModConfig.forbiddenWords : [],
+        antiLinks: rawModConfig.antiLinks ?? true,
+        antiSpam: rawModConfig.antiSpam ?? true
     };
 
     const content = message.content.toLowerCase();
@@ -118,7 +119,7 @@ async function checkMessage(message) {
     if (modConfig.antiLinks && (content.includes('http://') || content.includes('https://') || content.includes('discord.gg/'))) {
         const isGif = content.includes('tenor.com') || content.includes('giphy.com');
 
-        if (!isGif && !message.member.permissions.has('ManageMessages')) {
+        if (!isGif && !message.member?.permissions?.has('ManageMessages')) {
             await message.reply({
                 content: '⚠️ **Attention :** Ce message contient un lien externe non vérifié. Restez vigilants !',
                 allowedMentions: { repliedUser: false }

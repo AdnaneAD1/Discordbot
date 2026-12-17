@@ -110,7 +110,7 @@ async function handleWerewolfInteraction(interaction) {
             const { isGuildPremium } = require('../../services/subscriptions');
             const premiumStatus = await isGuildPremium(interaction.guild.id);
 
-            if (!premiumStatus.isPremium || (premiumStatus.tier.id !== 'premium_plus')) {
+            if (!premiumStatus.isPremium || !['TITAN_SERVER', 'premium_plus'].includes(premiumStatus.tier.id)) {
                 return interaction.reply({
                     content: '👑 **Les thèmes visuels sont réservés aux serveurs Premium+ !**\nAméliorez votre abonnement pour débloquer cette personnalisation.',
                     flags: [64]
@@ -142,18 +142,20 @@ async function handleWerewolfInteraction(interaction) {
             });
         } else if (customId === 'lg_witch_save') {
             if (game.state !== 'NIGHT' && game.state !== 'NIGHT_RESOLUTION') return interaction.reply({ content: '⚠️ La nuit est terminée, tu ne peux plus agir.', flags: [64] });
+            const witchPlayer = game.players.get(interaction.user.id);
+            if (!witchPlayer || !witchPlayer.isAlive || witchPlayer.role?.id !== 'witch') return interaction.reply({ content: '❌ Tu ne peux pas utiliser cette potion.', flags: [64] });
             game.nightActions.witchActions.save = game.nightActions.wolfTargetId;
-            const role = game.players.get(interaction.user.id).role;
-            role.hasLifePotion = false;
+            witchPlayer.role.hasLifePotion = false;
             await interaction.reply({ content: "🧪 Potion de vie utilisée !", flags: [64] });
             await game.checkNightEnd();
         } else if (customId === 'lg_witch_kill') {
             if (game.state !== 'NIGHT' && game.state !== 'NIGHT_RESOLUTION') return interaction.reply({ content: '⚠️ La nuit est terminée, tu ne peux plus agir.', flags: [64] });
             const alivePlayers = Array.from(game.players.values()).filter(p => p.isAlive && p.id !== interaction.user.id);
+            if (alivePlayers.length === 0) return interaction.reply({ content: '❌ Aucune cible vivante disponible.', flags: [64] });
             const select = new StringSelectMenuBuilder()
                 .setCustomId('lg_witch_kill_target')
                 .setPlaceholder('Choisir qui empoisonner')
-                .addOptions(alivePlayers.map(p => ({ label: p.username, value: p.id })));
+                .addOptions(alivePlayers.slice(0, 25).map(p => ({ label: p.username, value: p.id })));
             const row = new ActionRowBuilder().addComponents(select);
             await interaction.reply({ content: "🧪 Choisissez votre cible pour la potion de mort :", components: [row], flags: [64] });
         } else if (customId === 'lg_witch_skip') {
@@ -171,10 +173,13 @@ async function handleWerewolfInteraction(interaction) {
                 await game.thread.send(`👑 **<@${player.id}> a pris le pouvoir !** Préparez-vous à sa sentence.`);
 
                 const alivePlayers = Array.from(game.players.values()).filter(p => p.isAlive && p.id !== interaction.user.id);
+                if (alivePlayers.length === 0) {
+                    return interaction.followUp({ content: '❌ Aucune cible disponible.', flags: [64] });
+                }
                 const select = new StringSelectMenuBuilder()
                     .setCustomId('lg_dictator_vote')
                     .setPlaceholder('Qui condamner à mort ?')
-                    .addOptions(alivePlayers.map(p => ({ label: p.username, value: p.id })));
+                    .addOptions(alivePlayers.slice(0, 25).map(p => ({ label: p.username, value: p.id })));
                 const row = new ActionRowBuilder().addComponents(select);
                 await interaction.followUp({ content: "⚖️ **À toi de juger.** Choisis ta victime :", components: [row], flags: [64] });
             }
@@ -183,12 +188,13 @@ async function handleWerewolfInteraction(interaction) {
         } else if (customId === 'lg_pyro_gas_menu') {
             if (game.state !== 'NIGHT') return interaction.reply({ content: '❌ Attends la nuit pour agir.', flags: [64] });
             const alivePlayers = Array.from(game.players.values()).filter(p => p.isAlive && p.id !== interaction.user.id);
+            if (alivePlayers.length === 0) return interaction.reply({ content: '❌ Aucune cible disponible.', flags: [64] });
             const select = new StringSelectMenuBuilder()
                 .setCustomId('lg_pyro_gas_select')
                 .setPlaceholder('Choisir jusqu\'à 2 joueurs')
                 .setMinValues(1)
                 .setMaxValues(Math.min(2, alivePlayers.length))
-                .addOptions(alivePlayers.map(p => ({ label: p.username, value: p.id })));
+                .addOptions(alivePlayers.slice(0, 25).map(p => ({ label: p.username, value: p.id })));
             const row = new ActionRowBuilder().addComponents(select);
             await interaction.reply({ content: "🧴 Choisis tes victimes :", components: [row], flags: [64] });
         } else if (customId === 'lg_pyro_burn') {
@@ -234,44 +240,48 @@ async function handleWerewolfInteraction(interaction) {
         } else if (customId === 'lg_mayor_vote') {
             const candidateId = values[0];
             const player = game.players.get(interaction.user.id);
+            if (!player) return interaction.reply({ content: '❌ Tu ne participes pas à cette partie.', flags: [64] });
             if (game.turn !== 1 || game.state !== 'NIGHT') return interaction.reply({ content: '❌ Les votes pour le Maire sont clos.', flags: [64] });
             if (!player.isAlive) return interaction.reply({ content: '❌ Les morts ne votent pas !', flags: [64] });
 
             player.mayorVote = candidateId;
             const candidate = game.players.get(candidateId);
-            await game.thread.send(`🗳️ **${interaction.user.displayName}** a voté pour **${candidate.username}** pour être Maire !`);
-            await interaction.reply({ content: `✅ Vote pour ${candidate.username} enregistré.`, flags: [64] });
+            await game.thread.send(`🗳️ **${interaction.user.displayName}** a voté pour **${candidate?.username || 'Inconnu'}** pour être Maire !`);
+            await interaction.reply({ content: `✅ Vote pour ${candidate?.username || 'Inconnu'} enregistré.`, flags: [64] });
             await game.checkNightEnd();
         } else if (customId === 'lg_village_vote') {
             if (game.state !== 'DAY_VOTING') return interaction.reply({ content: '❌ Ce n\'est pas le moment de voter.', flags: [64] });
             const targetId = values[0];
             const player = game.players.get(interaction.user.id);
+            if (!player) return interaction.reply({ content: '❌ Tu ne participes pas à cette partie.', flags: [64] });
             if (!player.isAlive) return interaction.reply({ content: '❌ Les morts ne votent pas !', flags: [64] });
 
             const oldTarget = player.voteTarget ? game.players.get(player.voteTarget) : null;
             player.voteTarget = targetId;
             const target = game.players.get(targetId);
             if (oldTarget && oldTarget.id !== targetId) {
-                await game.thread.send(`🗳️ **${interaction.user.displayName}** a changé son vote : **${oldTarget.username}** ➔ **${target.username}**.`);
+                await game.thread.send(`🗳️ **${interaction.user.displayName}** a changé son vote : **${oldTarget.username}** ➔ **${target?.username || 'Inconnu'}**.`);
             } else if (!oldTarget) {
-                await game.thread.send(`🗳️ **${interaction.user.displayName}** a voté contre **${target.username}**.`);
+                await game.thread.send(`🗳️ **${interaction.user.displayName}** a voté contre **${target?.username || 'Inconnu'}**.`);
             }
-            await interaction.reply({ content: `✅ Vote contre ${target.username} enregistré.`, flags: [64] });
+            await interaction.reply({ content: `✅ Vote contre ${target?.username || 'Inconnu'} enregistré.`, flags: [64] });
             await game.updateVillageVoteMessage();
         } else if (customId === 'lg_guard_action') {
             if (game.state !== 'NIGHT') return interaction.reply({ content: '❌ Tu ne peux monter la garde que la nuit.', flags: [64] });
+            const guardPlayer = game.players.get(interaction.user.id);
+            if (!guardPlayer || !guardPlayer.role) return interaction.reply({ content: '❌ Tu ne participes pas à cette partie.', flags: [64] });
             game.nightActions.guardTargetId = values[0];
-            const role = game.players.get(interaction.user.id).role;
-            role.lastProtectedId = values[0];
+            guardPlayer.role.lastProtectedId = values[0];
             await interaction.reply({ content: `🛡️ Tu protèges <@${values[0]}> cette nuit.`, flags: [64] });
             await game.checkNightEnd();
         } else if (customId === 'lg_dictator_vote') {
             if (game.state !== 'DAY_VOTING') return interaction.reply({ content: '❌ Ce n\'est pas le moment de voter.', flags: [64] });
             const player = game.players.get(interaction.user.id);
+            if (!player) return interaction.reply({ content: '❌ Tu ne participes pas à cette partie.', flags: [64] });
             player.voteTarget = values[0];
             const target = game.players.get(values[0]);
-            await game.thread.send(`👑 **Par décret dictatorial**, <@${player.id}> a désigné sa cible : **${target.username}**.`);
-            await interaction.reply({ content: `✅ Décret acté contre ${target.username}.`, flags: [64] });
+            await game.thread.send(`👑 **Par décret dictatorial**, <@${player.id}> a désigné sa cible : **${target?.username || 'Inconnu'}**.`);
+            await interaction.reply({ content: `✅ Décret acté contre ${target?.username || 'Inconnu'}.`, flags: [64] });
             game.clearTimers();
             await game.handleVillageVoteResult();
         } else if (customId === 'lg_cupid_action') {
@@ -296,14 +306,15 @@ async function handleWerewolfInteraction(interaction) {
             await game.checkNightEnd();
         } else if (customId === 'lg_black_wolf_infection') {
             if (game.state !== 'NIGHT_RESOLUTION') return interaction.reply({ content: '❌ Le moment de l\'infection est passé.', flags: [64] });
-            game.nightActions.blackWolfInfectedId = values[0];
             if (values[0] !== 'skip') {
                 const target = game.players.get(values[0]);
                 if (target && (target.role.team === 'WEREWOLF' || target.role.id === 'white_werewolf')) {
                     return interaction.reply({ content: '❌ Tu ne peux pas infecter un membre de ta propre espèce !', flags: [64] });
                 }
+                game.nightActions.blackWolfInfectedId = values[0];
                 await interaction.reply({ content: `🖤 Tu as choisi d'infecter <@${values[0]}> !`, flags: [64] });
             } else {
+                game.nightActions.blackWolfInfectedId = 'skip';
                 await interaction.reply({ content: `🖤 Tu as décidé de ne pas utiliser ton pouvoir ce soir.`, flags: [64] });
             }
             await game.checkNightEnd();
@@ -335,10 +346,11 @@ async function handleWerewolfInteraction(interaction) {
             await game.thread.send(`🎖️ Dans son dernier souffle, l'ancien Maire a désigné **${successor.username}** comme son successeur !`);
         } else if (customId === 'lg_witch_kill_target') {
             if (game.state !== 'NIGHT' && game.state !== 'NIGHT_RESOLUTION') return interaction.reply({ content: '⚠️ La nuit est terminée, tu ne peux plus agir.', flags: [64] });
+            const witchPlayer = game.players.get(interaction.user.id);
+            if (!witchPlayer || !witchPlayer.role) return interaction.reply({ content: '❌ Tu ne participes pas à cette partie.', flags: [64] });
             const victimId = values[0];
             game.nightActions.witchActions.kill = victimId;
-            const role = game.players.get(interaction.user.id).role;
-            role.hasDeathPotion = false;
+            witchPlayer.role.hasDeathPotion = false;
             await interaction.reply({ content: `🧪 Tu as choisi d'éliminer <@${victimId}> !`, flags: [64] });
             await game.checkNightEnd();
         }

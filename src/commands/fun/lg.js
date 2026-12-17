@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, MessageFlags, EmbedBuilder } = require('discord.js');
 const { isGuildPremium } = require('../../services/subscriptions');
 
 module.exports = {
@@ -72,7 +72,7 @@ module.exports = {
             leaderboard.forEach((user, index) => {
                 const medal = index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : '👤';
                 const winRate = user.gamesPlayed > 0 ? ((user.wins / user.gamesPlayed) * 100).toFixed(1) : 0;
-                description += `${medal} **#${index + 1}** <@${user.oderId}> : **${user.wins}** Victoires (${winRate}%)\n`;
+                description += `${medal} **#${index + 1}** <@${user.userId || user.oderId}> : **${user.wins}** Victoires (${winRate}%)\n`;
             });
 
             embed.setDescription(description);
