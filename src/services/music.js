@@ -25,13 +25,12 @@ function getNodes() {
         });
     }
 
-    // Nœuds de secours publics opérationnels et vérifiés (Lavalink v4)
+    // Nœuds de secours publics opérationnels et vérifiés (Lavalink v4 / NodeLink)
     const publicNodes = [
         { name: 'Serenetia-Main', url: 'lavalinkv4.serenetia.com:443', auth: 'https://dsc.gg/ajidevserver', secure: true },
-        { name: 'Serenetia-Backup', url: 'lavalink.serenetia.com:443', auth: 'https://dsc.gg/ajidevserver', secure: true },
-        { name: 'Nazha', url: 'lavalink.nazha.online:443', auth: 'nazhafreelava', secure: true },
-        { name: 'Jirayu', url: 'lavalink.jirayu.net:443', auth: 'youshallnotpass', secure: true },
-        { name: 'AneFaiz', url: 'lava-v4.millohost.my.id:443', auth: 'https://discord.gg/mjS5J2K3ep', secure: true }
+        { name: 'Trinium-SSL', url: 'lavalink-v4.triniumhost.com:443', auth: 'free', secure: true },
+        { name: 'AneFaiz', url: 'lava-v4.millohost.my.id:443', auth: 'https://discord.gg/mjS5J2K3ep', secure: true },
+        { name: 'GDjkhp', url: 'nodelink.gdjkhp.com:443', auth: 'youshallnotpass', secure: true }
     ];
 
     // On ajoute les nœuds de secours uniquement s'ils ne sont pas déjà configurés
@@ -109,7 +108,7 @@ class MusicPlayer {
     async saveQueue() {
         try {
             if (this.queue.length === 0 && !this.current) {
-                await db.collection('music_active_queues').doc(this.guildId).delete().catch(() => {});
+                await db.collection('music_active_queues').doc(this.guildId).delete().catch(() => { });
                 return;
             }
 
@@ -341,7 +340,7 @@ async function getPlayer(guildId, channelId, shardId) {
                     const oldConn = shoukaku.connections.get(sGuildId);
                     oldConn.disconnect();
                     shoukaku.connections.delete(sGuildId);
-                } catch (_) {}
+                } catch (_) { }
             }
 
             const connection = await shoukaku.joinVoiceChannel({
@@ -366,7 +365,7 @@ async function getPlayer(guildId, channelId, shardId) {
                 if (data.reason === 'loadFailed') {
                     console.warn(`[Music] ⚠️ Piste précédente marquée en échec (loadFailed). Passage au morceau suivant...`);
                     if (player.textChannel) {
-                        player.textChannel.send('⚠️ Ce morceau n\'a pas pu être lu. Passage au suivant...').catch(() => {});
+                        player.textChannel.send('⚠️ Ce morceau n\'a pas pu être lu. Passage au suivant...').catch(() => { });
                     }
                 }
 
@@ -385,7 +384,7 @@ async function getPlayer(guildId, channelId, shardId) {
             connection.on('exception', (data) => {
                 console.error(`[Music] ❌ TrackException sur ${sGuildId}:`, data.exception?.message || data);
                 if (player.textChannel) {
-                    player.textChannel.send(`⚠️ Erreur de lecture : **${data.exception?.message || 'Erreur audio'}**. Passage au morceau suivant...`).catch(() => {});
+                    player.textChannel.send(`⚠️ Erreur de lecture : **${data.exception?.message || 'Erreur audio'}**. Passage au morceau suivant...`).catch(() => { });
                 }
             });
 
@@ -449,7 +448,7 @@ async function playTrack(player, track) {
     } catch (err) {
         console.error(`[Music] Erreur lors de la lecture sur ${player.guildId}:`, err.message || err);
         if (player.textChannel) {
-            player.textChannel.send(`❌ Erreur lors du lancement de la lecture : ${err.message || 'Erreur inconnue'}`).catch(() => {});
+            player.textChannel.send(`❌ Erreur lors du lancement de la lecture : ${err.message || 'Erreur inconnue'}`).catch(() => { });
         }
         const next = player.nextTrack();
         if (next) return playTrack(player, next);
@@ -629,7 +628,7 @@ function destroyPlayer(guildId) {
             player.nowPlayingMessage.delete().catch(() => { });
         }
         players.delete(sGuildId);
-        db.collection('music_active_queues').doc(sGuildId).delete().catch(() => {});
+        db.collection('music_active_queues').doc(sGuildId).delete().catch(() => { });
     }
     if (shoukaku) {
         shoukaku.leaveVoiceChannel(sGuildId).catch(err => {
@@ -869,7 +868,7 @@ async function resumeQueues(client) {
                 player.queue = data.queue || [];
                 player._loop = data.loop || 'none';
                 player.volume = data.volume || 100;
-                
+
                 if (data.current) {
                     await playTrack(player, data.current);
                 } else if (player.queue.length > 0) {
