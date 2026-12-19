@@ -116,58 +116,37 @@ const checkTikTok = async (client, account) => {
         } catch (e) { return null; }
     };
 
-    // --- 1. LIVE DETECTION & DATA (indépendant de la détection des posts) ---
+    // --- 1. LIVE DETECTION & DATA (API officielle api-live/user/room) ---
     try {
-        const url = `https://www.tiktok.com/@${encodeURIComponent(username)}/live`;
+        const liveApiUrl = `https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=${encodeURIComponent(username)}`;
 
-        const response = await axios.get(url, {
+        const response = await axios.get(liveApiUrl, {
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
-                'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7'
+                'Accept': 'application/json, text/plain, */*',
+                'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+                'Referer': 'https://www.tiktok.com/'
             },
             timeout: 10000
         });
 
-        const html = response.data;
+        const roomData = response.data?.data;
+        const user = roomData?.user;
+        const liveRoom = roomData?.liveRoom;
 
-        const universalData = extractJson(html, '__UNIVERSAL_DATA_FOR_REHYDRATION__');
-        const sigiState = extractJson(html, 'SIGI_STATE');
-
-        // Fallback RegEx extraction for meta properties
-        const getMeta = (prop) => {
-            const match = html.match(new RegExp(`<meta property="${prop}" content="([^"]*)"`));
-            return match ? match[1] : null;
-        };
-
-        let isLive = false;
-
-        // Data sources
-        const userInfo = sigiState?.LiveRoom?.liveRoomUserInfo || universalData?.__DEFAULT_SCOPE__?.["webapp.user-detail"]?.userInfo;
-        const liveDetail = universalData?.__DEFAULT_SCOPE__?.["webapp.live-detail"];
-        const user = userInfo?.user || liveDetail?.userInfo?.user;
-        const liveRoom = userInfo?.liveRoom || liveDetail?.liveRoom;
-
-        if (user?.status === 2 || html.includes('"status":2') || liveRoom?.status === 2) {
-            isLive = true;
-        }
+        const isLive = user?.status === 2 || liveRoom?.status === 2;
 
         if (user?.nickname) nickname = user.nickname;
-        // Search for title in multiple places
-        const liveTitle = liveRoom?.title ||
-            getMeta("og:title")?.replace(/ \| TikTok$/, "") ||
-            sigiState?.SEO?.metaData?.title ||
-            `Live de ${nickname}`;
+        const liveTitle = liveRoom?.title || `Live de ${nickname}`;
 
-        // Search for cover in multiple places
-        const rawLiveCover = liveRoom?.cover?.url_list?.[0] ||
-            liveRoom?.owner?.avatarLarger ||
-            getMeta("og:image") ||
+        const rawLiveCover = liveRoom?.coverUrl ||
+            liveRoom?.cover?.url_list?.[0] ||
             user?.avatarLarger;
         const liveCover = isValidHttpUrl(rawLiveCover) ? rawLiveCover : null;
         if (isValidHttpUrl(user?.avatarLarger)) {
             userAvatar = user.avatarLarger;
         }
-        const viewerCount = liveRoom?.viewerCount || 0;
+        const viewerCount = liveRoom?.liveRoomStats?.userCount || liveRoom?.viewerCount || 0;
         const startTime = liveRoom?.startTime; // Unix timestamp in seconds
 
         // SAUVEGARDE SYSTÉMATIQUE DE L'AVATAR (pour les commandes manuelles)
@@ -227,6 +206,9 @@ const checkTikTok = async (client, account) => {
                             isLive: true,
                             lastLiveMessageTime: now
                         });
+                        console.log(`[TikTok-Live] Alerte LIVE envoyée pour ${username} ("${liveTitle}")`);
+                    } else {
+                        console.warn(`[TikTok-Live] Salon introuvable (${account.channelId}) pour ${username}`);
                     }
                 }
             }
@@ -317,12 +299,14 @@ const checkTikTok = async (client, account) => {
             const lastPostBigInt = isNumericId(String(account.lastPostId || '')) ? BigInt(String(account.lastPostId).trim()) : null;
 
             // 1. Extraction principale via __FRONTITY_CONNECT_STATE__ (structure actuelle de /embed/@username)
+            let foundFrontityVideos = false;
             const frontityData = extractJson(embedHtml, '__FRONTITY_CONNECT_STATE__');
             if (frontityData?.source?.data) {
                 const entries = Object.values(frontityData.source.data);
-                const creatorEntry = entries.find(e => e && typeof e === 'object' && Array.isArray(e.videoList));
+                const creatorEntry = entries.find(e => e && typeof e === 'object' && Array.isArray(e.videoList) && e.videoList.length > 0);
 
                 if (creatorEntry) {
+                    foundFrontityVideos = true;
                     const ownerUniqueId = creatorEntry.userInfo?.uniqueId?.toLowerCase();
                     if (creatorEntry.userInfo?.nickname) nickname = creatorEntry.userInfo.nickname;
                     if (isValidHttpUrl(creatorEntry.userInfo?.avatarThumbUrl) && userAvatar.includes('pixabay.com')) {
@@ -351,9 +335,9 @@ const checkTikTok = async (client, account) => {
                 }
             }
 
-            // 2. Fallback si __FRONTITY_CONNECT_STATE__ n'est pas présent
-            if (!frontityData?.source?.data) {
-                console.warn(`[TikTok-Post] __FRONTITY_CONNECT_STATE__ absent pour ${username} (HTML len=${embedHtml.length}), passage au fallback.`);
+            // 2. Fallback si __FRONTITY_CONNECT_STATE__ ou videoList n'est pas présent
+            if (!foundFrontityVideos) {
+                console.warn(`[TikTok-Post] videoList absent dans embed pour ${username} (HTML len=${embedHtml.length}), passage au fallback.`);
                 let potentialIds = [];
 
                 const findIdsInJson = (obj) => {
@@ -519,6 +503,7 @@ const checkTikTok = async (client, account) => {
 };
 
 const initNotifications = (client) => {
+    console.log('[Notifications] Service démarré.');
     // Randomize interval between 90s and 180s
     const getInterval = () => Math.floor(Math.random() * (180000 - 90000 + 1) + 90000);
 
