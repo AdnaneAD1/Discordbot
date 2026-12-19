@@ -28,7 +28,6 @@ function getNodes() {
     // Nœuds de secours publics opérationnels et vérifiés (Lavalink v4 / NodeLink)
     const publicNodes = [
         { name: 'Serenetia-Main', url: 'lavalinkv4.serenetia.com:443', auth: 'https://dsc.gg/ajidevserver', secure: true },
-        { name: 'Trinium-SSL', url: 'lavalink-v4.triniumhost.com:443', auth: 'free', secure: true },
         { name: 'AneFaiz', url: 'lava-v4.millohost.my.id:443', auth: 'https://discord.gg/mjS5J2K3ep', secure: true },
         { name: 'GDjkhp', url: 'nodelink.gdjkhp.com:443', auth: 'youshallnotpass', secure: true }
     ];
@@ -247,7 +246,10 @@ const initMusic = (client) => {
     });
 
     shoukaku.on('close', (name, code, reason) => {
-        console.warn(`⚠️ Lavalink Node "${name}" déconnecté (Code: ${code})`);
+        const prev = nodeStatus.get(name);
+        if (!prev || prev.connected) {
+            console.warn(`⚠️ Lavalink Node "${name}" déconnecté (Code: ${code})`);
+        }
         nodeStatus.set(name, { connected: false, lastError: `Déconnecté: ${reason || 'Raison inconnue'}` });
     });
 
