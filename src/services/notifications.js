@@ -102,31 +102,33 @@ const checkYouTube = async (client, account) => {
 const checkTikTok = async (client, account) => {
     if (!account.username || !account.channelId) return;
 
+    const username = account.username.replace('@', '').trim();
+    const defaultAvatar = 'https://cdn.pixabay.com/photo/2021/01/30/06/42/tiktok-5962992_1280.png';
+    let nickname = account.nickname || username;
+    let userAvatar = isValidHttpUrl(account.userAvatar) ? account.userAvatar : defaultAvatar;
+
+    // Helper to extract JSON data from script tags (order-independent attributes)
+    const extractJson = (html, scriptId) => {
+        try {
+            const regex = new RegExp(`<script[^>]*id="${scriptId}"[^>]*>([\\s\\S]*?)<\/script>`);
+            const match = html.match(regex);
+            return match ? JSON.parse(match[1]) : null;
+        } catch (e) { return null; }
+    };
+
+    // --- 1. LIVE DETECTION & DATA (indépendant de la détection des posts) ---
     try {
-        const username = account.username.replace('@', '');
-        const url = `https://www.tiktok.com/@${username}/live`;
+        const url = `https://www.tiktok.com/@${encodeURIComponent(username)}/live`;
 
         const response = await axios.get(url, {
             headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36',
-                'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-                'Cache-Control': 'no-cache',
-                'Pragma': 'no-cache'
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
+                'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7'
             },
             timeout: 10000
         });
 
         const html = response.data;
-
-        // --- DATA EXTRACTION ---
-        // Helper to extract JSON data from script tags
-        const extractJson = (html, scriptId) => {
-            try {
-                const regex = new RegExp(`<script id="${scriptId}"[^>]*>([\\s\\S]*?)<\/script>`);
-                const match = html.match(regex);
-                return match ? JSON.parse(match[1]) : null;
-            } catch (e) { return null; }
-        };
 
         const universalData = extractJson(html, '__UNIVERSAL_DATA_FOR_REHYDRATION__');
         const sigiState = extractJson(html, 'SIGI_STATE');
@@ -137,7 +139,6 @@ const checkTikTok = async (client, account) => {
             return match ? match[1] : null;
         };
 
-        // --- 1. LIVE DETECTION & DATA ---
         let isLive = false;
 
         // Data sources
@@ -150,7 +151,7 @@ const checkTikTok = async (client, account) => {
             isLive = true;
         }
 
-        let nickname = user?.nickname || username;
+        if (user?.nickname) nickname = user.nickname;
         // Search for title in multiple places
         const liveTitle = liveRoom?.title ||
             getMeta("og:title")?.replace(/ \| TikTok$/, "") ||
@@ -163,9 +164,9 @@ const checkTikTok = async (client, account) => {
             getMeta("og:image") ||
             user?.avatarLarger;
         const liveCover = isValidHttpUrl(rawLiveCover) ? rawLiveCover : null;
-        let userAvatar = isValidHttpUrl(user?.avatarLarger)
-            ? user.avatarLarger
-            : 'https://cdn.pixabay.com/photo/2021/01/30/06/42/tiktok-5962992_1280.png';
+        if (isValidHttpUrl(user?.avatarLarger)) {
+            userAvatar = user.avatarLarger;
+        }
         const viewerCount = liveRoom?.viewerCount || 0;
         const startTime = liveRoom?.startTime; // Unix timestamp in seconds
 
@@ -272,11 +273,16 @@ const checkTikTok = async (client, account) => {
                 await db.collection('socials').doc(account.id).update({ isLive: false });
             }
         } catch (error) {
-            console.error(`Error in TikTok Live logic for ${username}:`, error);
+            console.error(`Error in TikTok Live logic for ${username}:`, error.message);
         }
+    } catch (error) {
+        if (error.response?.status !== 404) {
+            console.error(`TikTok Live Fetch Error (@${username}):`, error.message);
+        }
+    }
 
 
-        // --- 2. NEW POST DETECTION (Embed Method) ---
+        // --- 2. NEW POST DETECTION (Embed Method — indépendant du check Live) ---
         try {
             // --- DETECTION LOGIC ---
             const randomUserAgents = [
@@ -347,6 +353,7 @@ const checkTikTok = async (client, account) => {
 
             // 2. Fallback si __FRONTITY_CONNECT_STATE__ n'est pas présent
             if (!frontityData?.source?.data) {
+                console.warn(`[TikTok-Post] __FRONTITY_CONNECT_STATE__ absent pour ${username} (HTML len=${embedHtml.length}), passage au fallback.`);
                 let potentialIds = [];
 
                 const findIdsInJson = (obj) => {
@@ -501,18 +508,14 @@ const checkTikTok = async (client, account) => {
                             userAvatar: userAvatar
                         });
                         console.log(`[TikTok-Post] Notification sent and DB updated for ${username}`);
+                    } else {
+                        console.warn(`[TikTok-Post] Salon introuvable (${account.channelId}) pour ${username} — notification ignorée.`);
                     }
                 }
             }
         } catch (error) {
             console.error(`Error in TikTok Post logic (Embed) for ${username}:`, error.message);
         }
-
-    } catch (error) {
-        if (error.response?.status !== 404) {
-            console.error(`TikTok Check Error (@${account.username}):`, error.message);
-        }
-    }
 };
 
 const initNotifications = (client) => {
