@@ -6,8 +6,12 @@ const HUGGING_FACE_API = 'https://router.huggingface.co/hf-inference/models/unit
 
 const { isGuildPremium } = require('../services/subscriptions');
 
+// Circuit-breaker pour éviter de spammer l'API si les crédits sont épuisés (402) ou rate-limit (429)
+let sentinelPausedUntil = 0;
+
 async function checkToxicity(message) {
     if (message.author.bot || !message.guild || !message.content || message.content.length < 5) return;
+    if (Date.now() < sentinelPausedUntil) return;
 
     // Vérifier si le serveur est Premium (Titan Server)
     const guildPrem = await isGuildPremium(message.guild.id);
@@ -42,10 +46,20 @@ async function checkToxicity(message) {
             await alertAdmins(message, toxicScore, results);
         }
     } catch (error) {
-        if (error.response?.status === 503) {
+        const status = error.response?.status;
+        const apiMsg = error.response?.data?.error || error.message;
+
+        if (status === 503) {
             console.log('[Sentinel] Le modèle IA est en cours de chargement...');
+        } else if (status === 402 || status === 401) {
+            // Crédits HuggingFace épuisés ou clé invalide : pause 6h pour éviter le spam et ne jamais logger le token
+            sentinelPausedUntil = Date.now() + 6 * 60 * 60 * 1000;
+            console.warn(`[Sentinel] Désactivé pour 6h (HTTP ${status}) : ${apiMsg}`);
+        } else if (status === 429) {
+            sentinelPausedUntil = Date.now() + 10 * 60 * 1000;
+            console.warn(`[Sentinel] Rate limit HuggingFace (HTTP 429), pause 10 min.`);
         } else {
-            console.error('[Sentinel] Erreur analyse toxicité:', error);
+            console.error(`[Sentinel] Erreur analyse toxicité (HTTP ${status || 'N/A'}): ${apiMsg}`);
         }
     }
 }
