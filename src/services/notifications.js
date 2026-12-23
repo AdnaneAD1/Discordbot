@@ -29,6 +29,34 @@ let tiktokLiveFailStreak = 0;
 let tiktokEmbedCooldownUntil = 0;
 let tiktokEmbedFailStreak = 0;
 
+// Helpers pour le relais Cloudflare Worker optionnel (solution définitive anti-403/429 sur Render)
+const getRelayBaseUrl = () => (process.env.TIKTOK_RELAY_URL || '').trim().replace(/\/+$/, '');
+const getRelayHeaders = () => {
+    const h = {};
+    if (process.env.TIKTOK_RELAY_SECRET) {
+        h['x-relay-secret'] = process.env.TIKTOK_RELAY_SECRET;
+    }
+    return h;
+};
+
+// Pré-vérification légère via Countik (ne bloque pas les IP Render) pour éviter d'appeler /embed inutilement
+const fetchCountikProfile = async (username, cycleCache) => {
+    const key = `countik:${username.toLowerCase()}`;
+    if (cycleCache.has(key)) return cycleCache.get(key);
+    try {
+        const res = await axios.get(`https://countik.com/api/exist/${encodeURIComponent(username)}`, {
+            headers: { 'User-Agent': pickUA(), 'Accept': 'application/json' },
+            timeout: 8000
+        });
+        const data = (res.data && res.data.status === 'success') ? res.data : null;
+        cycleCache.set(key, data);
+        return data;
+    } catch {
+        cycleCache.set(key, null);
+        return null;
+    }
+};
+
 const checkTwitch = async (client, account) => {
     if (!process.env.TWITCH_CLIENT_ID || !process.env.TWITCH_ACCESS_TOKEN) {
         return; // Skip if credentials are missing
@@ -133,7 +161,8 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
         } catch (e) { return null; }
     };
 
-    // --- 1. LIVE DETECTION & DATA (API officielle api-live/user/room avec cache par cycle & backoff) ---
+    // --- 1. LIVE DETECTION & DATA (Relais Cloudflare Worker si configuré, sinon api-live direct) ---
+    const relayBase = getRelayBaseUrl();
     if (Date.now() >= tiktokLiveCooldownUntil) {
         try {
             let roomData;
@@ -141,16 +170,18 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
             if (cycleCache.has(liveCacheKey)) {
                 roomData = cycleCache.get(liveCacheKey);
             } else {
-                const liveApiUrl = `https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=${encodeURIComponent(username)}`;
+                const liveApiUrl = relayBase
+                    ? `${relayBase}/live?user=${encodeURIComponent(username)}`
+                    : `https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=${encodeURIComponent(username)}`;
 
                 const response = await axios.get(liveApiUrl, {
-                    headers: {
+                    headers: relayBase ? getRelayHeaders() : {
                         'User-Agent': pickUA(),
                         'Accept': 'application/json, text/plain, */*',
                         'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
                         'Referer': 'https://www.tiktok.com/'
                     },
-                    timeout: 10000
+                    timeout: 12000
                 });
 
                 roomData = response.data?.data || null;
@@ -298,8 +329,29 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
     }
 
 
-        // --- 2. NEW POST DETECTION (Embed Method — indépendant du check Live, avec cache & backoff) ---
+        // --- 2. NEW POST DETECTION (Pré-check Countik + Relais Cloudflare Worker / Embed) ---
         if (Date.now() < tiktokEmbedCooldownUntil) return;
+
+        // Sans relais dédié, on vérifie d'abord le nombre de vidéos via Countik :
+        // si videoCount n'a pas augmenté, on évite d'appeler tiktok.com/embed (zéro 429) !
+        let countikVideoCount = null;
+        if (!relayBase && account.lastPostId) {
+            const countikInfo = await fetchCountikProfile(username, cycleCache);
+            if (countikInfo && typeof countikInfo.videoCount === 'number') {
+                countikVideoCount = countikInfo.videoCount;
+                if (countikInfo.nickname) nickname = countikInfo.nickname;
+                if (isValidHttpUrl(countikInfo.avatarThumb) && userAvatar.includes('pixabay.com')) {
+                    userAvatar = countikInfo.avatarThumb;
+                }
+                if (typeof account.lastVideoCount === 'number' && countikVideoCount <= account.lastVideoCount) {
+                    return; // Aucune nouvelle vidéo publiée, inutile de solliciter tiktok.com/embed
+                }
+                if (account.lastVideoCount === undefined) {
+                    // Initialiser lastVideoCount en base pour les prochains cycles
+                    await db.collection('socials').doc(account.id).update({ lastVideoCount: countikVideoCount }).catch(() => null);
+                }
+            }
+        }
 
         try {
             const randomUserAgents = TIKTOK_USER_AGENTS;
@@ -310,15 +362,17 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
                 embedHtml = cycleCache.get(embedCacheKey);
             } else {
                 const cleanUser = encodeURIComponent(username.trim());
-                const embedUrl = `https://www.tiktok.com/embed/@${cleanUser}`;
+                const embedUrl = relayBase
+                    ? `${relayBase}/embed?user=${cleanUser}`
+                    : `https://www.tiktok.com/embed/@${cleanUser}`;
                 const embedResponse = await axios.get(embedUrl, {
-                    headers: {
+                    headers: relayBase ? getRelayHeaders() : {
                         'User-Agent': pickUA(),
                         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                         'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
                         'Referer': 'https://www.tiktok.com/'
                     },
-                    timeout: 10000
+                    timeout: 12000
                 });
 
                 embedHtml = embedResponse.data;
@@ -525,10 +579,14 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
                             components: [row]
                         });
 
-                        await db.collection('socials').doc(account.id).update({
+                        const postUpdate = {
                             lastPostId: latestVideoId,
                             userAvatar: userAvatar
-                        });
+                        };
+                        if (typeof countikVideoCount === 'number') {
+                            postUpdate.lastVideoCount = countikVideoCount;
+                        }
+                        await db.collection('socials').doc(account.id).update(postUpdate);
                         console.log(`[TikTok-Post] Notification sent and DB updated for ${username}`);
                     } else {
                         console.warn(`[TikTok-Post] Salon introuvable (${account.channelId}) pour ${username} — notification ignorée.`);
