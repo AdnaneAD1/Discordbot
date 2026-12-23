@@ -13,6 +13,22 @@ const isValidHttpUrl = (url) => typeof url === 'string' && /^https?:\/\//i.test(
 
 const isNumericId = (val) => typeof val === 'string' && /^\d+$/.test(val.trim());
 
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+const TIKTOK_USER_AGENTS = [
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1'
+];
+const pickUA = () => TIKTOK_USER_AGENTS[Math.floor(Math.random() * TIKTOK_USER_AGENTS.length)];
+
+// Backoff adaptatif pour éviter les blocages IP 403/429 sur Render
+let tiktokLiveCooldownUntil = 0;
+let tiktokLiveFailStreak = 0;
+let tiktokEmbedCooldownUntil = 0;
+let tiktokEmbedFailStreak = 0;
+
 const checkTwitch = async (client, account) => {
     if (!process.env.TWITCH_CLIENT_ID || !process.env.TWITCH_ACCESS_TOKEN) {
         return; // Skip if credentials are missing
@@ -99,10 +115,11 @@ const checkYouTube = async (client, account) => {
     }
 };
 
-const checkTikTok = async (client, account) => {
+const checkTikTok = async (client, account, cycleCache = new Map()) => {
     if (!account.username || !account.channelId) return;
 
     const username = account.username.replace('@', '').trim();
+    const userKey = username.toLowerCase();
     const defaultAvatar = 'https://cdn.pixabay.com/photo/2021/01/30/06/42/tiktok-5962992_1280.png';
     let nickname = account.nickname || username;
     let userAvatar = isValidHttpUrl(account.userAvatar) ? account.userAvatar : defaultAvatar;
@@ -116,23 +133,33 @@ const checkTikTok = async (client, account) => {
         } catch (e) { return null; }
     };
 
-    // --- 1. LIVE DETECTION & DATA (API officielle api-live/user/room) ---
-    try {
-        const liveApiUrl = `https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=${encodeURIComponent(username)}`;
+    // --- 1. LIVE DETECTION & DATA (API officielle api-live/user/room avec cache par cycle & backoff) ---
+    if (Date.now() >= tiktokLiveCooldownUntil) {
+        try {
+            let roomData;
+            const liveCacheKey = `live:${userKey}`;
+            if (cycleCache.has(liveCacheKey)) {
+                roomData = cycleCache.get(liveCacheKey);
+            } else {
+                const liveApiUrl = `https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=${encodeURIComponent(username)}`;
 
-        const response = await axios.get(liveApiUrl, {
-            headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
-                'Accept': 'application/json, text/plain, */*',
-                'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-                'Referer': 'https://www.tiktok.com/'
-            },
-            timeout: 10000
-        });
+                const response = await axios.get(liveApiUrl, {
+                    headers: {
+                        'User-Agent': pickUA(),
+                        'Accept': 'application/json, text/plain, */*',
+                        'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+                        'Referer': 'https://www.tiktok.com/'
+                    },
+                    timeout: 10000
+                });
 
-        const roomData = response.data?.data;
-        const user = roomData?.user;
-        const liveRoom = roomData?.liveRoom;
+                roomData = response.data?.data || null;
+                cycleCache.set(liveCacheKey, roomData);
+                tiktokLiveFailStreak = 0; // Reset backoff en cas de succès
+            }
+
+            const user = roomData?.user;
+            const liveRoom = roomData?.liveRoom;
 
         const isLive = user?.status === 2 || liveRoom?.status === 2;
 
@@ -257,36 +284,47 @@ const checkTikTok = async (client, account) => {
         } catch (error) {
             console.error(`Error in TikTok Live logic for ${username}:`, error.message);
         }
-    } catch (error) {
-        if (error.response?.status !== 404) {
-            console.error(`TikTok Live Fetch Error (@${username}):`, error.message);
+        } catch (error) {
+            const status = error.response?.status;
+            if (status === 403 || status === 429) {
+                tiktokLiveFailStreak++;
+                const mins = Math.min(60, 15 * Math.pow(2, tiktokLiveFailStreak - 1));
+                tiktokLiveCooldownUntil = Date.now() + mins * 60 * 1000;
+                console.warn(`[TikTok-Live] Blocage HTTP ${status} détecté — pause de ${mins} min pour éviter le ban IP.`);
+            } else if (status !== 404) {
+                console.error(`TikTok Live Fetch Error (@${username}):`, error.message);
+            }
         }
     }
 
 
-        // --- 2. NEW POST DETECTION (Embed Method — indépendant du check Live) ---
+        // --- 2. NEW POST DETECTION (Embed Method — indépendant du check Live, avec cache & backoff) ---
+        if (Date.now() < tiktokEmbedCooldownUntil) return;
+
         try {
-            // --- DETECTION LOGIC ---
-            const randomUserAgents = [
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
-                'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1',
-                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36'
-            ];
+            const randomUserAgents = TIKTOK_USER_AGENTS;
+            const embedCacheKey = `embed:${userKey}`;
+            let embedHtml;
 
-            const cleanUser = encodeURIComponent(username.trim());
-            const embedUrl = `https://www.tiktok.com/embed/@${cleanUser}`;
-            const embedResponse = await axios.get(embedUrl, {
-                headers: {
-                    'User-Agent': randomUserAgents[Math.floor(Math.random() * randomUserAgents.length)],
-                    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                    'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-                    'Referer': 'https://www.tiktok.com/'
-                },
-                timeout: 10000
-            });
+            if (cycleCache.has(embedCacheKey)) {
+                embedHtml = cycleCache.get(embedCacheKey);
+            } else {
+                const cleanUser = encodeURIComponent(username.trim());
+                const embedUrl = `https://www.tiktok.com/embed/@${cleanUser}`;
+                const embedResponse = await axios.get(embedUrl, {
+                    headers: {
+                        'User-Agent': pickUA(),
+                        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                        'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+                        'Referer': 'https://www.tiktok.com/'
+                    },
+                    timeout: 10000
+                });
 
-            const embedHtml = embedResponse.data;
+                embedHtml = embedResponse.data;
+                cycleCache.set(embedCacheKey, embedHtml);
+                tiktokEmbedFailStreak = 0; // Reset backoff en cas de succès
+            }
 
             // Health check: If HTML is too short, we might be blocked or getting an empty state
             if (embedHtml.length < 5000) {
@@ -498,23 +536,44 @@ const checkTikTok = async (client, account) => {
                 }
             }
         } catch (error) {
-            console.error(`Error in TikTok Post logic (Embed) for ${username}:`, error.message);
+            const status = error.response?.status;
+            if (status === 403 || status === 429) {
+                tiktokEmbedFailStreak++;
+                const mins = Math.min(60, 15 * Math.pow(2, tiktokEmbedFailStreak - 1));
+                tiktokEmbedCooldownUntil = Date.now() + mins * 60 * 1000;
+                console.warn(`[TikTok-Post] Blocage HTTP ${status} détecté — pause de ${mins} min pour éviter le ban IP.`);
+            } else {
+                console.error(`Error in TikTok Post logic (Embed) for ${username}:`, error.message);
+            }
         }
 };
 
 const initNotifications = (client) => {
     console.log('[Notifications] Service démarré.');
-    // Randomize interval between 90s and 180s
-    const getInterval = () => Math.floor(Math.random() * (180000 - 90000 + 1) + 90000);
+    // Intervalle aléatoire entre 3 et 5 minutes pour éviter le rate-limit TikTok
+    const getInterval = () => Math.floor(Math.random() * (300000 - 180000 + 1) + 180000);
 
     const runCheck = async () => {
         try {
             const socialsSnapshot = await db.collection('socials').get();
+            const cycleCache = new Map();
+            const seenTikTokUsers = new Set();
+
             for (const doc of socialsSnapshot.docs) {
                 const account = { id: doc.id, ...doc.data() };
-                if (account.platform === 'Twitch') await checkTwitch(client, account);
-                else if (account.platform === 'YouTube') await checkYouTube(client, account);
-                else if (account.platform === 'TikTok') await checkTikTok(client, account);
+                if (account.platform === 'Twitch') {
+                    await checkTwitch(client, account);
+                } else if (account.platform === 'YouTube') {
+                    await checkYouTube(client, account);
+                } else if (account.platform === 'TikTok') {
+                    const userKey = (account.username || '').replace('@', '').trim().toLowerCase();
+                    const isNewUser = userKey && !seenTikTokUsers.has(userKey);
+                    if (isNewUser && seenTikTokUsers.size > 0) {
+                        await sleep(3500); // Étalement entre comptes TikTok distincts
+                    }
+                    if (userKey) seenTikTokUsers.add(userKey);
+                    await checkTikTok(client, account, cycleCache);
+                }
             }
         } catch (error) {
             console.error('Notification Service Error:', error.message);
