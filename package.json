@@ -20,6 +20,7 @@
     "dotenv": "^17.2.3",
     "express": "^5.2.1",
     "firebase-admin": "^13.6.0",
+    "https-proxy-agent": "^9.1.0",
     "node-fetch": "^3.3.2",
     "rss-parser": "^3.13.0",
     "shoukaku": "^4.3.0"

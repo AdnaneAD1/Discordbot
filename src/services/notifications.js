@@ -2,6 +2,7 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('
 const { db } = require('./firebase');
 const Parser = require('rss-parser');
 const axios = require('axios');
+const { HttpsProxyAgent } = require('https-proxy-agent');
 const parser = new Parser();
 
 const getChannel = async (client, channelId) => {
@@ -29,7 +30,7 @@ let tiktokLiveFailStreak = 0;
 let tiktokEmbedCooldownUntil = 0;
 let tiktokEmbedFailStreak = 0;
 
-// Helpers pour le relais Cloudflare Worker optionnel (solution définitive anti-403/429 sur Render)
+// Helpers pour le relais Cloudflare Worker (vidéos /embed) et rotation de proxys HTTP (Live & fallback)
 const getRelayBaseUrl = () => (process.env.TIKTOK_RELAY_URL || '').trim().replace(/\/+$/, '');
 const getRelayHeaders = () => {
     const h = {};
@@ -37,6 +38,62 @@ const getRelayHeaders = () => {
         h['x-relay-secret'] = process.env.TIKTOK_RELAY_SECRET;
     }
     return h;
+};
+
+// Parse TIKTOK_PROXY_URL : supporte 1 ou plusieurs proxys séparés par virgule/retour à la ligne
+// Formats acceptés : "http://user:pass@ip:port" OU format Webshare brut "ip:port:user:pass"
+let proxyIndex = 0;
+const getTikTokProxies = () => {
+    const raw = (process.env.TIKTOK_PROXY_URL || '').trim();
+    if (!raw) return [];
+    return raw
+        .split(/[\n,;]+/)
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map(entry => {
+            if (/^https?:\/\//i.test(entry)) return entry;
+            // Format Webshare "host:port:user:pass"
+            const parts = entry.split(':');
+            if (parts.length === 4) {
+                const [host, port, user, pass] = parts;
+                return `http://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}`;
+            }
+            return `http://${entry}`;
+        });
+};
+
+// Effectue un GET axios avec rotation automatique sur tous les proxys configurés
+const axiosGetWithProxyRotation = async (url, headers, timeout = 10000) => {
+    const proxies = getTikTokProxies();
+    if (proxies.length === 0) {
+        return axios.get(url, { headers, timeout });
+    }
+
+    let lastError = null;
+    for (let attempt = 0; attempt < proxies.length; attempt++) {
+        const idx = (proxyIndex + attempt) % proxies.length;
+        const proxyUrl = proxies[idx];
+        try {
+            const agent = new HttpsProxyAgent(proxyUrl);
+            const res = await axios.get(url, {
+                headers,
+                httpsAgent: agent,
+                proxy: false,
+                timeout
+            });
+            proxyIndex = (idx + 1) % proxies.length; // Avancer pour répartir la charge
+            return res;
+        } catch (err) {
+            lastError = err;
+            const status = err.response?.status;
+            // Si erreur réseau ou blocage 403/429, on tente immédiatement le proxy suivant
+            if (attempt < proxies.length - 1 && (!status || status === 403 || status === 429 || status >= 500)) {
+                continue;
+            }
+            break;
+        }
+    }
+    throw lastError;
 };
 
 // Pré-vérification légère via Countik (ne bloque pas les IP Render) pour éviter d'appeler /embed inutilement
@@ -161,7 +218,7 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
         } catch (e) { return null; }
     };
 
-    // --- 1. LIVE DETECTION & DATA (Relais Cloudflare Worker si configuré, sinon api-live direct) ---
+    // --- 1. LIVE DETECTION & DATA (Proxys rotatifs TIKTOK_PROXY_URL si configurés, sinon direct) ---
     const relayBase = getRelayBaseUrl();
     if (Date.now() >= tiktokLiveCooldownUntil) {
         try {
@@ -170,19 +227,18 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
             if (cycleCache.has(liveCacheKey)) {
                 roomData = cycleCache.get(liveCacheKey);
             } else {
-                const liveApiUrl = relayBase
-                    ? `${relayBase}/live?user=${encodeURIComponent(username)}`
-                    : `https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=${encodeURIComponent(username)}`;
+                const liveApiUrl = `https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=${encodeURIComponent(username)}`;
 
-                const response = await axios.get(liveApiUrl, {
-                    headers: relayBase ? getRelayHeaders() : {
+                const response = await axiosGetWithProxyRotation(
+                    liveApiUrl,
+                    {
                         'User-Agent': pickUA(),
                         'Accept': 'application/json, text/plain, */*',
                         'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
                         'Referer': 'https://www.tiktok.com/'
                     },
-                    timeout: 12000
-                });
+                    12000
+                );
 
                 roomData = response.data?.data || null;
                 cycleCache.set(liveCacheKey, roomData);
@@ -362,18 +418,24 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
                 embedHtml = cycleCache.get(embedCacheKey);
             } else {
                 const cleanUser = encodeURIComponent(username.trim());
-                const embedUrl = relayBase
-                    ? `${relayBase}/embed?user=${cleanUser}`
-                    : `https://www.tiktok.com/embed/@${cleanUser}`;
-                const embedResponse = await axios.get(embedUrl, {
-                    headers: relayBase ? getRelayHeaders() : {
-                        'User-Agent': pickUA(),
-                        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                        'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-                        'Referer': 'https://www.tiktok.com/'
-                    },
-                    timeout: 12000
-                });
+                let embedResponse;
+                if (relayBase) {
+                    embedResponse = await axios.get(`${relayBase}/embed?user=${cleanUser}`, {
+                        headers: getRelayHeaders(),
+                        timeout: 12000
+                    });
+                } else {
+                    embedResponse = await axiosGetWithProxyRotation(
+                        `https://www.tiktok.com/embed/@${cleanUser}`,
+                        {
+                            'User-Agent': pickUA(),
+                            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                            'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+                            'Referer': 'https://www.tiktok.com/'
+                        },
+                        12000
+                    );
+                }
 
                 embedHtml = embedResponse.data;
                 cycleCache.set(embedCacheKey, embedHtml);
@@ -607,7 +669,9 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
 };
 
 const initNotifications = (client) => {
-    console.log('[Notifications] Service démarré.');
+    const relayConfigured = Boolean(getRelayBaseUrl());
+    const proxyCount = getTikTokProxies().length;
+    console.log(`[Notifications] Service démarré (Relais Vidéos: ${relayConfigured ? 'ON' : 'OFF'}, Proxys Live: ${proxyCount}).`);
     // Intervalle aléatoire entre 3 et 5 minutes pour éviter le rate-limit TikTok
     const getInterval = () => Math.floor(Math.random() * (300000 - 180000 + 1) + 180000);
 
