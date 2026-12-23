@@ -385,13 +385,13 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
     }
 
 
-        // --- 2. NEW POST DETECTION (Pré-check Countik + Relais Cloudflare Worker / Embed) ---
+        // --- 2. NEW POST DETECTION (Pré-check Countik + Relais Cloudflare Worker + Fallback Proxys rotatifs) ---
         if (Date.now() < tiktokEmbedCooldownUntil) return;
 
-        // Sans relais dédié, on vérifie d'abord le nombre de vidéos via Countik :
-        // si videoCount n'a pas augmenté, on évite d'appeler tiktok.com/embed (zéro 429) !
+        // Pré-vérification légère via Countik : si videoCount n'a pas augmenté,
+        // inutile de solliciter /embed (évite 99% des requêtes inutiles et des 403/429)
         let countikVideoCount = null;
-        if (!relayBase && account.lastPostId) {
+        if (account.lastPostId) {
             const countikInfo = await fetchCountikProfile(username, cycleCache);
             if (countikInfo && typeof countikInfo.videoCount === 'number') {
                 countikVideoCount = countikInfo.videoCount;
@@ -400,10 +400,9 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
                     userAvatar = countikInfo.avatarThumb;
                 }
                 if (typeof account.lastVideoCount === 'number' && countikVideoCount <= account.lastVideoCount) {
-                    return; // Aucune nouvelle vidéo publiée, inutile de solliciter tiktok.com/embed
+                    return; // Aucune nouvelle vidéo publiée
                 }
                 if (account.lastVideoCount === undefined) {
-                    // Initialiser lastVideoCount en base pour les prochains cycles
                     await db.collection('socials').doc(account.id).update({ lastVideoCount: countikVideoCount }).catch(() => null);
                 }
             }
@@ -418,21 +417,36 @@ const checkTikTok = async (client, account, cycleCache = new Map()) => {
                 embedHtml = cycleCache.get(embedCacheKey);
             } else {
                 const cleanUser = encodeURIComponent(username.trim());
-                let embedResponse;
+                const embedHeaders = {
+                    'User-Agent': pickUA(),
+                    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                    'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+                    'Referer': 'https://www.tiktok.com/'
+                };
+
+                let embedResponse = null;
                 if (relayBase) {
-                    embedResponse = await axios.get(`${relayBase}/embed?user=${cleanUser}`, {
-                        headers: getRelayHeaders(),
-                        timeout: 12000
-                    });
+                    try {
+                        embedResponse = await axios.get(`${relayBase}/embed?user=${cleanUser}`, {
+                            headers: getRelayHeaders(),
+                            timeout: 12000
+                        });
+                    } catch (relayErr) {
+                        // Si le relais Cloudflare renvoie 403/429, bascule automatique sur les proxys Webshare
+                        if (getTikTokProxies().length > 0) {
+                            embedResponse = await axiosGetWithProxyRotation(
+                                `https://www.tiktok.com/embed/@${cleanUser}`,
+                                embedHeaders,
+                                12000
+                            );
+                        } else {
+                            throw relayErr;
+                        }
+                    }
                 } else {
                     embedResponse = await axiosGetWithProxyRotation(
                         `https://www.tiktok.com/embed/@${cleanUser}`,
-                        {
-                            'User-Agent': pickUA(),
-                            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                            'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
-                            'Referer': 'https://www.tiktok.com/'
-                        },
+                        embedHeaders,
                         12000
                     );
                 }
